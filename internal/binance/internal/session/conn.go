@@ -29,6 +29,7 @@ import (
 // and may be called from anywhere, after its end as well.
 type Conn struct {
 	session *Session
+	done    func() // of Permit
 	ws      *wscl.WebSocket
 	socket  *pool.Socket
 	opened  time.Time
@@ -47,6 +48,12 @@ type Conn struct {
 	heard   time.Time // when the exchange was heard last
 	calls   int       // of the owner, on their way or waiting for their turn
 	reason  error     // why we have ended it, nil if it was not us
+
+	asked   time.Time     // when the last Ping went out
+	waiting bool          // for its Pong
+	settled time.Time     // when the last Ping that has its Pong went out
+	best    time.Duration // the usual time of a Pong when nothing holds it up
+	late    time.Duration // by how much the last one took longer
 }
 
 // Send puts a text in the queue. It goes out in its turn, no faster than the
@@ -66,11 +73,33 @@ func (c *Conn) Send(msg []byte) {
 // a bad one.
 func (c *Conn) Ready() {
 	c.mu.Lock()
-	defer c.mu.Unlock()
 	if !c.isReady {
 		c.isReady = true
 		close(c.ready)
 	}
+	c.mu.Unlock()
+	c.done()
+}
+
+// Behind is how late the data of this connection comes: by how much a Pong,
+// which has to queue behind the data, takes longer than it can. It is of no use
+// in the first second.
+func (c *Conn) Behind() time.Duration {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.waiting && c.best > 0 {
+		return max(c.late, time.Since(c.asked)-c.best)
+	}
+	return c.late
+}
+
+// Settled reports whether everything has come that any server of the exchange
+// had sent, or was about to send, at the moment t: whoever has not got it over
+// this connection by now, will not.
+func (c *Conn) Settled(t time.Time) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.settled.Sub(t) >= skew
 }
 
 // Replace opens another connection. This one goes on until that is Ready. why
@@ -137,6 +166,26 @@ func (c *Conn) hear() {
 	c.mu.Unlock()
 }
 
+// pong takes the answer to a Ping. All that was sent before it has been given
+// to the owner.
+func (c *Conn) pong() {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.heard = time.Now()
+	if !c.waiting {
+		return
+	}
+	c.waiting, c.settled = false, c.asked
+	took := max(1, c.heard.Sub(c.asked))
+	if c.best == 0 || took < c.best {
+		c.best = took
+	} else {
+		// The way to the exchange may have become longer for good.
+		c.best += (took - c.best) / 600
+	}
+	c.late = took - c.best
+}
+
 // wait tells the owner of the end.
 func (c *Conn) wait() {
 	err := c.ws.Wait()
@@ -149,6 +198,7 @@ func (c *Conn) wait() {
 		c.session.log.Warn(journal.Lost, journal.Reason, reasonOf(err), journal.Err, err, "lived", time.Since(c.opened))
 	}
 	c.call(func() { c.session.owner.Closed(c, err) })
+	c.done()
 	close(c.over)
 }
 
@@ -196,34 +246,39 @@ func (c *Conn) send() {
 	}
 }
 
-// watch ends the connection if it is silent or does not get ready.
+// watch sends Pings, and ends the connection if it is silent or does not get
+// ready.
 func (c *Conn) watch() {
-	tick := time.NewTicker(time.Second)
+	tick := time.NewTicker(beat / 4)
 	defer tick.Stop()
-	var asked time.Time // when the last Ping went out
 	for {
 		select {
 		case <-c.over:
 			return
 		case <-tick.C:
 		}
+		now := time.Now()
 		c.mu.Lock()
-		heard, called, ready := c.heard, c.calls > 0, c.isReady
+		quiet := now.Sub(c.heard)
+		lost := c.waiting && c.calls == 0 && quiet >= silent
+		ping := !c.waiting && now.Sub(c.asked) >= beat && (len(c.queue) == 0 || quiet >= patient)
+		late := !c.isReady && now.Sub(c.opened) >= readyIn
 		c.mu.Unlock()
 		switch {
-		case !ready && time.Since(c.opened) >= readyIn:
+		case late:
 			c.Fail(ErrNotReady)
 			return
-		case called || time.Since(heard) < quiet:
-		case !asked.After(heard):
+		case lost:
+			c.Fail(ErrSilent)
+			return
+		case ping:
 			if c.socket.Wait(c.session.ctx) != nil {
 				return
 			}
+			c.mu.Lock()
+			c.asked, c.waiting = time.Now(), true
+			c.mu.Unlock()
 			_ = c.ws.Send.Ping(nil)
-			asked = time.Now()
-		case time.Since(asked) >= answer:
-			c.Fail(ErrSilent)
-			return
 		}
 	}
 }

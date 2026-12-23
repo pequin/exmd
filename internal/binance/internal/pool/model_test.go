@@ -135,7 +135,7 @@ const (
 }, "hosts": {
   "rest":  {"tells": {"weight": "request", "raw": "request"}},
   "rest2": {"tells": {"weight": "request"}},
-  "ws":    {"tells": {"connections": "handshake"}, "socket": {"messages": 5, "every": "1s", "streams": 1024, "lifetime": "24h"}}
+  "ws":    {"tells": {"connections": "handshake"}, "socket": {"messages": 5, "every": "1s", "streams": 1024, "request": 2000, "load": 100000, "lifetime": "24h"}}
 }}`
 )
 

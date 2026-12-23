@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"flag"
+	"fmt"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -614,6 +615,132 @@ func TestForeign(t *testing.T) {
 		}
 		if ours < 1500 {
 			t.Errorf("only %d of ours went through", ours)
+		}
+	})
+}
+
+// TestParallel: a pool that lets several requests be on their way at a time
+// lets no more than that, keeps the order, and counts those on their way.
+func TestParallel(t *testing.T) {
+	const (
+		parallel = 8
+		limit    = 20
+	)
+	open := func(t *testing.T) *Set {
+		return openSet(t, func(c *Config) {
+			c.Weights = []byte(`{"ws": {"dial": {"charges": [{"pool": "handshake", "connections": 1}]}}}`)
+			c.Limits = fmt.Appendf(nil, `{"pools": {"handshake": {"usage": "none", "fixed": true, "parallel": %d, "windows": [{"kind": "connections", "every": "5m", "limit": %d, "sliding": true}]}},
+				"hosts": {"ws": {"socket": {"lifetime": "24h"}}}}`, parallel, limit)
+		})
+	}
+	for seed := range uint64(300) {
+		synctest.Test(t, func(t *testing.T) {
+			r := rand.New(rand.NewPCG(seed, 8))
+			s := open(t)
+			m := newModel(0, 0, Window{Kind: Connections, Every: 5 * time.Minute, Limit: limit, Sliding: true})
+			var mu sync.Mutex
+			var order []int
+			away, most := 0, 0
+			var wg sync.WaitGroup
+			for i := range 70 {
+				there, back, lost := r.N(3*time.Second), r.N(3*time.Second), r.IntN(5) == 0
+				ctx, cancel := context.WithCancel(t.Context())
+				if r.IntN(10) == 0 {
+					time.AfterFunc(r.N(20*time.Minute), cancel)
+				}
+				wg.Go(func() {
+					defer cancel()
+					ticket, err := s.Dial(ctx, "ws")
+					if err != nil {
+						if err != context.Canceled {
+							t.Error(err)
+						}
+						return
+					}
+					mu.Lock()
+					order = append(order, i)
+					away++
+					most = max(most, away)
+					mu.Unlock()
+					time.Sleep(there)
+					m.serve(Cost{Connections: 1})
+					mu.Lock()
+					away--
+					mu.Unlock()
+					if lost {
+						ticket.Lost()
+						return
+					}
+					time.Sleep(back)
+					ticket.Done(Reply{Status: 101})
+				})
+				synctest.Wait()
+				if r.IntN(20) == 0 {
+					time.Sleep(r.N(4 * time.Minute))
+				}
+			}
+			wg.Wait()
+			// Two that are let in at the same moment may write themselves down
+			// in any order.
+			sorted := true
+			for i := range order[1:] {
+				sorted = sorted && order[i+1] > order[i]-parallel
+			}
+			if violations, _, _ := m.result(); violations > 0 || most > parallel || most < 2 || !sorted {
+				t.Errorf("seed %d: %d violations, %d at a time, order %v", seed, violations, most, order)
+			}
+			if p := s.pools["handshake"]; p.busy || p.away != 0 || p.full || p.windows[0].away != 0 {
+				t.Errorf("seed %d: in the end busy %v, %d away, full %v, %d charged", seed, p.busy, p.away, p.full, p.windows[0].away)
+			}
+		})
+	}
+	synctest.Test(t, func(t *testing.T) {
+		s := open(t)
+		start := time.Now()
+		var wg sync.WaitGroup
+		for range limit {
+			wg.Go(func() {
+				ticket, err := s.Dial(t.Context(), "ws")
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				time.Sleep(time.Second)
+				ticket.Done(Reply{Status: 101})
+			})
+		}
+		wg.Wait()
+		if took := time.Since(start); took != 3*time.Second {
+			t.Errorf("%d handshakes of a second take %v", limit, took)
+		}
+		// The room of the window is taken by those on their way: the limit has
+		// become as low as that.
+		time.Sleep(6 * time.Minute)
+		var tickets []*Ticket
+		for range 4 {
+			ticket, err := s.Dial(t.Context(), "ws")
+			if err != nil {
+				t.Fatal(err)
+			}
+			tickets = append(tickets, ticket)
+		}
+		s.pools["handshake"].limit([]Window{{Kind: Connections, Every: 5 * time.Minute, Limit: 4, Sliding: true}})
+		wg.Go(func() {
+			ticket, err := s.Dial(t.Context(), "ws")
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			ticket.Done(Reply{Status: 101})
+		})
+		start = time.Now()
+		time.Sleep(time.Second)
+		for _, ticket := range tickets {
+			ticket.Done(Reply{Status: 101})
+		}
+		wg.Wait()
+		if took := time.Since(start); took < 5*time.Minute+time.Second {
+			t.Errorf("a fifth connection after %v", took)
 		}
 	})
 }

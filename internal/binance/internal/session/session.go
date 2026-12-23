@@ -38,10 +38,23 @@ import (
 )
 
 const (
-	// After quiet without anything from the exchange we send a Ping, which
-	// every host answers in a fraction of a second, and give it answer to come.
-	quiet  = 10 * time.Second
-	answer = 5 * time.Second
+	// Every second a Ping goes out, unless the last one is still without an
+	// answer. A connection from which nothing at all has come for so long is
+	// silent.
+	beat   = time.Second
+	silent = 10 * time.Second
+
+	// While messages of the owner wait for their turn, a Ping would hold them
+	// up. It has to wait until the exchange has not been heard for so long.
+	patient = 5 * time.Second
+
+	// skew is by how much one server of the exchange may be late with an event
+	// against another.
+	skew = 250 * time.Millisecond
+
+	// settleIn is how long a connection that is replaced has to bring what is
+	// still on its way.
+	settleIn = 10 * time.Second
 
 	// readyIn is how long a new connection may take until Ready.
 	readyIn = 30 * time.Second
@@ -52,10 +65,12 @@ const (
 	maxDelay = 30 * time.Second
 	good     = time.Minute
 
-	// A connection is replaced from ahead+spread to ahead before its lifetime
-	// ends, so that those opened together are not replaced together.
-	ahead  = 30 * time.Minute
-	spread = time.Hour
+	// A connection is replaced when from 1/ahead+1/spread to 1/ahead of its
+	// lifetime is left, so that those opened together are not replaced together:
+	// of 24 hours, that is from an hour and a half to half an hour. The owner may
+	// do it sooner.
+	ahead  = 48
+	spread = 24
 )
 
 // Why a connection has ended, besides the errors of wscl.
@@ -88,6 +103,12 @@ type Config struct {
 	Set     *pool.Set     // gives the right to connect, and the limits of a connection
 	Log     *slog.Logger  // nil: slog.Default
 	Options []wscl.Option // a proxy, TLS
+
+	// Permit is asked before every attempt to connect and waits until there may
+	// be one. replacing: there is a connection, and this one is to take over.
+	// done is called when the new connection is Ready or it has come to
+	// nothing. An error of Permit counts as a failed attempt. nil: go ahead.
+	Permit func(ctx context.Context, replacing bool) (done func(), err error)
 }
 
 // Session is a connection that is always there, except for the moments when it
@@ -120,7 +141,7 @@ func (s *Session) Close() {
 // run keeps one connection, current, and now and then opens the next one.
 func (s *Session) run() {
 	var delay time.Duration
-	current := s.open(&delay)
+	current := s.open(&delay, false)
 	for current != nil {
 		c := current
 		lifetime := time.AfterFunc(time.Until(c.until), func() { c.Replace("lifetime") })
@@ -130,7 +151,7 @@ func (s *Session) run() {
 			current = nil
 		case <-current.over:
 			delay = current.delay(delay)
-			current = s.open(&delay)
+			current = s.open(&delay, false)
 		case <-current.old:
 			s.log.Info(journal.Replacing, "why", current.why)
 			current = s.takeOver(current)
@@ -145,14 +166,17 @@ func (s *Session) run() {
 func (s *Session) takeOver(current *Conn) *Conn {
 	var delay time.Duration
 	for {
-		next := s.open(&delay)
+		next := s.open(&delay, true)
 		if next == nil { // Close
 			return current
 		}
 		select {
 		case <-next.ready:
-			current.end(ErrReplaced)
-			return next
+			if s.settle(current, next) {
+				current.end(ErrReplaced)
+				return next
+			}
+			delay = next.delay(delay)
 		case <-next.over:
 			delay = next.delay(delay)
 		case <-s.ctx.Done():
@@ -162,13 +186,34 @@ func (s *Session) takeOver(current *Conn) *Conn {
 	}
 }
 
+// settle waits until current has brought all that the exchange has sent before
+// next was ready. The rest next will bring. It returns false if next has ended
+// meanwhile.
+func (s *Session) settle(current, next *Conn) bool {
+	from := time.Now()
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for !current.Settled(from) && time.Since(from) < settleIn {
+		select {
+		case <-tick.C:
+		case <-current.over:
+			return true
+		case <-next.over:
+			return false
+		case <-s.ctx.Done():
+			return true
+		}
+	}
+	return true
+}
+
 // open tries until a connection is open. It returns nil after Close.
-func (s *Session) open(delay *time.Duration) *Conn {
+func (s *Session) open(delay *time.Duration, replacing bool) *Conn {
 	for {
 		if *delay > 0 && !s.sleep(*delay/2+rand.N(*delay/2)) {
 			return nil
 		}
-		c, err := s.connect()
+		c, err := s.connect(replacing)
 		if err == nil {
 			return c
 		}
@@ -211,7 +256,19 @@ func (s *Session) sleep(d time.Duration) bool {
 }
 
 // connect makes one attempt.
-func (s *Session) connect() (*Conn, error) {
+func (s *Session) connect(replacing bool) (_ *Conn, err error) {
+	done := func() {}
+	if s.cfg.Permit != nil {
+		if done, err = s.cfg.Permit(s.ctx, replacing); err != nil {
+			return nil, err
+		}
+		done = sync.OnceFunc(done)
+	}
+	defer func() {
+		if err != nil {
+			done()
+		}
+	}()
 	ticket, err := s.cfg.Set.Dial(s.ctx, s.cfg.Host)
 	if err != nil {
 		return nil, err
@@ -219,7 +276,7 @@ func (s *Session) connect() (*Conn, error) {
 	defer ticket.Lost()
 
 	c := &Conn{
-		session: s, ws: wscl.New(s.cfg.URL, s.cfg.Options...), socket: s.cfg.Set.Socket(s.cfg.Host),
+		session: s, done: done, ws: wscl.New(s.cfg.URL, s.cfg.Options...), socket: s.cfg.Set.Socket(s.cfg.Host),
 		wake: make(chan struct{}, 1), ready: make(chan struct{}), old: make(chan struct{}), over: make(chan struct{}),
 	}
 	opened := make(chan struct{})
@@ -228,7 +285,7 @@ func (s *Session) connect() (*Conn, error) {
 		c.call(func() { s.owner.Message(c, msg) })
 	})
 	c.ws.Listen.Ping(func([]byte) { c.hear() })
-	c.ws.Listen.Pong(func([]byte) { c.hear() })
+	c.ws.Listen.Pong(func([]byte) { c.pong() })
 
 	start := time.Now()
 	err = s.abortable(c.ws)
@@ -236,7 +293,7 @@ func (s *Session) connect() (*Conn, error) {
 		reply, refused := wire.Response(e.StatusCode, headerOf(e.Header), e.Body)
 		ticket.Done(reply)
 		if refused != nil {
-			return nil, refused
+			err = refused
 		}
 	}
 	if err != nil {
@@ -247,7 +304,8 @@ func (s *Session) connect() (*Conn, error) {
 
 	c.opened = time.Now()
 	c.heard = c.opened
-	c.until = c.opened.Add(c.socket.Lifetime - ahead - rand.N(spread))
+	life := c.socket.Lifetime
+	c.until = c.opened.Add(life - life/ahead - rand.N(life/spread))
 	s.log.Info(journal.Connected, "took", c.opened.Sub(start))
 	c.call(func() { s.owner.Opened(c) })
 	close(opened)

@@ -78,7 +78,8 @@ type Conn struct {
 	mu   sync.Mutex
 	mute bool
 	over bool
-	out  [][]byte
+	lag  time.Duration
+	out  []frame
 	wake chan struct{}
 
 	texts []time.Time
@@ -158,10 +159,18 @@ func (s *WebSocket) serve(n int, conn net.Conn) {
 			c.pings++
 			c.mu.Unlock()
 			c.frame(opPong, data)
-		case opClose:
+		case opClose: // what is still on its way is lost
+			c.mu.Lock()
+			c.out, c.lag = nil, 0
+			c.mu.Unlock()
 			c.frame(opClose, data)
 		}
 	}
+}
+
+type frame struct {
+	at   time.Time // when it arrives, but not before the one before it
+	data []byte
 }
 
 const (
@@ -227,6 +236,14 @@ func (c *Conn) Mute() {
 	c.mute, c.out = true, nil
 }
 
+// Lag makes all that goes out from now on arrive so much later, as when the
+// data comes faster than the client can take it.
+func (c *Conn) Lag(d time.Duration) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.lag = d
+}
+
 func (c *Conn) muted() bool {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -259,7 +276,7 @@ func (c *Conn) frame(op byte, data []byte) {
 	}
 	c.mu.Lock()
 	if !c.mute && !c.over {
-		c.out = append(c.out, append(f, data...))
+		c.out = append(c.out, frame{time.Now().Add(c.lag), append(f, data...)})
 	}
 	c.mu.Unlock()
 	c.poke()
@@ -287,7 +304,8 @@ func (c *Conn) write() {
 			f := c.out[0]
 			c.out = c.out[1:]
 			c.mu.Unlock()
-			if _, err := c.conn.Write(f); err != nil {
+			time.Sleep(time.Until(f.at))
+			if _, err := c.conn.Write(f.data); err != nil {
 				return
 			}
 		}

@@ -57,8 +57,11 @@ const (
 	Load       = "load"              // INFO: a burst has begun or ended, or the machine is short of something
 	Moved      = "moved"             // INFO: a stream is on another connection now
 	NotMoved   = "move failed"       // WARN: it is not, and stays where it was
+	Dropped    = "move dropped"      // INFO: a move that had failed is not needed any more
 	Overdue    = "action overdue"    // WARN: somebody has not told the conductor that it is done
 	Resent     = "subscribed again"  // WARN: the exchange had lost a subscription
+	Restarted  = "numbers restarted" // WARN: the exchange has started to number the events of a stream anew
+	Split      = "socket split"      // WARN: a connection has shown that it can carry only so many streams
 	Request    = "request"           // DEBUG: every request
 )
 

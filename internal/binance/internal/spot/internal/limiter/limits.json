@@ -1,11 +1,11 @@
 {
   "pools": {
     "request": {"usage": "reply", "windows": [{"kind": "weight", "every": "1m", "limit": 6000}, {"kind": "raw", "every": "5m", "limit": 300000}]},
-    "handshake": {"usage": "none", "fixed": true, "windows": [{"kind": "connections", "every": "5m", "limit": 300, "sliding": true}]}
+    "handshake": {"usage": "none", "fixed": true, "parallel": 8, "windows": [{"kind": "connections", "every": "5m", "limit": 300, "sliding": true}]}
   },
   "hosts": {
     "data-api": {"tells": {"weight": "request", "raw": "request"}},
     "ws-api": {"tells": {"weight": "request", "connections": "handshake"}, "socket": {"lifetime": "24h"}},
-    "data-stream": {"socket": {"messages": 5, "every": "1s", "streams": 1024, "lifetime": "24h"}}
+    "data-stream": {"socket": {"messages": 5, "every": "1s", "streams": 1024, "request": 2000, "load": 100000, "lifetime": "24h"}}
   }
 }

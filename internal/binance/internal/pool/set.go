@@ -100,7 +100,7 @@ func Open(cfg Config) (*Set, error) {
 	}
 	s.hosts = s.limits.Hosts
 	for name, l := range s.limits.Pools {
-		s.pools[name] = newPool(name, l.windows(), cfg.Reserve, l.Usage == usageReply, l.Fixed)
+		s.pools[name] = newPool(name, l.windows(), cfg.Reserve, l.Usage == usageReply, l.Fixed, l.Parallel)
 	}
 	for _, p := range problems {
 		s.log.Error(journal.FileFailed, journal.File, p.file, journal.Action, "read", journal.Err, p.err, "used", "the file that comes with the program")

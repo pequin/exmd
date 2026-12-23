@@ -36,6 +36,7 @@ import (
 
 	"github.com/pequin/dnum"
 
+	"github.com/pequin/exmd/internal/market"
 	"github.com/pequin/exmd/internal/stamp"
 )
 
@@ -401,16 +402,11 @@ func (r *Reader) Raw() []byte {
 	return v
 }
 
-// Level is one price of an order book.
-type Level struct {
-	Price, Size dnum.Decimal
-}
-
 // Levels reads one side of an order book, [["price","size"], …], and appends it
 // to dst. It looks the same on every market.
-func (r *Reader) Levels(dst []Level) []Level {
+func (r *Reader) Levels(dst []market.Level) []market.Level {
 	for range r.Array() {
-		var level Level
+		var level market.Level
 		n := 0
 		for i := range r.Array() {
 			switch n++; i {

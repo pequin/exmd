@@ -69,6 +69,7 @@ func (c Cost) of(k Kind) int {
 type window struct {
 	Window
 	used int
+	away int // the part of used that belongs to requests on their way
 
 	// Of a calendar window.
 	index    int64 // which interval since the epoch used belongs to; unknown before the first time from the exchange
@@ -77,8 +78,7 @@ type window struct {
 	known    bool
 	late     []spent // requests without a reply that the exchange may count yet
 
-	// Of a sliding window: what used consists of, except the request that holds
-	// the pool.
+	// Of a sliding window: what used consists of, besides away.
 	spent []spent
 }
 
@@ -115,10 +115,9 @@ func (w *window) roll(index int64) {
 	w.index, w.next, w.known = index, 0, false
 }
 
-// slide drops what a sliding window no longer covers and counts the rest. No
-// request may be on its way.
+// slide drops what a sliding window no longer covers and counts the rest.
 func (w *window) slide(now time.Time) {
-	w.used = 0
+	w.used = w.away
 	w.spent = slices.DeleteFunc(w.spent, func(s spent) bool {
 		if now.Sub(s.at) >= w.Every {
 			return true
@@ -149,6 +148,9 @@ func (w *window) frees(now time.Time, n, limit int) time.Duration {
 		if used+n <= limit {
 			return s.at.Add(w.Every).Sub(now)
 		}
+	}
+	if used+n > limit { // the room is taken by requests on their way
+		return w.Every
 	}
 	return 0
 }

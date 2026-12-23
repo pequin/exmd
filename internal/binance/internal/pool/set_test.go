@@ -391,6 +391,11 @@ func TestOwnFilesAreChecked(t *testing.T) {
 		"socket forever":       {`{"rest": {"dial": {"pool": "request", "weight": 1}}}`, host(`{"socket": {}}`)},
 		"too few messages":     {`{"rest": {"dial": {"pool": "request", "weight": 1}}}`, host(`{"socket": {"messages": 2, "every": "1s", "lifetime": "24h"}}`)},
 		"messages in no time":  {`{"rest": {"dial": {"pool": "request", "weight": 1}}}`, host(`{"socket": {"messages": 5, "lifetime": "24h"}}`)},
+		"streams, no load":     {`{"rest": {"dial": {"pool": "request", "weight": 1}}}`, host(`{"socket": {"streams": 5, "request": 9, "lifetime": "24h"}}`)},
+		"counted parallel":     {one, limits(`"pools": {`, `"pools": {"extra": {"usage": "reply", "fixed": true, "parallel": 2, "windows": [{"kind": "raw", "every": "5m", "limit": 5, "sliding": true}]}, `)},
+		"closed parallel":      {one, limits(`"pools": {`, `"pools": {"extra": {"usage": "none", "parallel": 2, "windows": [{"kind": "raw", "every": "5m", "limit": 5}]}, `)},
+		"streams, no size":     {`{"rest": {"dial": {"pool": "request", "weight": 1}}}`, host(`{"socket": {"streams": 5, "load": 9, "lifetime": "24h"}}`)},
+		"size, no streams":     {`{"rest": {"dial": {"pool": "request", "weight": 1}}}`, host(`{"socket": {"request": 5, "lifetime": "24h"}}`)},
 	} {
 		if open(c[0], c[1]) == nil {
 			t.Errorf("%s: no error", name)
@@ -490,7 +495,7 @@ func TestSocket(t *testing.T) {
 	if s.Socket("rest") != nil || s.Socket("nope") != nil {
 		t.Error("a socket of a host without WebSocket")
 	}
-	if c := s.Socket("ws"); c.Streams != 1024 || c.Lifetime != 24*time.Hour {
+	if c := s.Socket("ws"); c.Streams != 1024 || c.Request != 2000 || c.Load != 100000 || c.Lifetime != 24*time.Hour {
 		t.Errorf("%+v", c)
 	}
 	for _, messages := range []int{3, 4, 5, 10, 50} {

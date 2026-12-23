@@ -97,16 +97,19 @@ type Usage struct {
 
 // pool is one counter of the exchange. It belongs to a Set.
 type pool struct {
-	name    string
-	clock   *clock.Clock
-	reserve float64
-	trusted bool          // replies tell what is used
-	wake    chan struct{} // the holder must look again: the limits changed or a ban came
+	name     string
+	clock    *clock.Clock
+	reserve  float64
+	trusted  bool          // replies tell what is used
+	parallel int           // how many requests may be on their way at a time
+	wake     chan struct{} // the holder must look again: the limits changed or a ban came
 
 	mu      sync.Mutex
 	open    bool
 	windows []*window
-	busy    bool // a request holds the pool
+	busy    bool // a request holds the pool: until it is charged, and the last of parallel until the end of one of them
+	away    int  // requests on their way
+	full    bool // there are parallel of them
 	queue   []*waiter
 	paused  time.Time // after 429
 	banned  time.Time // after 418
@@ -120,10 +123,10 @@ type waiter struct {
 	deadline time.Time // zero: none
 }
 
-func newPool(name string, windows []Window, reserve float64, trusted, open bool) *pool {
+func newPool(name string, windows []Window, reserve float64, trusted, open bool, parallel int) *pool {
 	p := &pool{
 		name: name, clock: clock.New(), reserve: reserve, trusted: trusted, open: open,
-		wake: make(chan struct{}, 1),
+		parallel: max(1, parallel), wake: make(chan struct{}, 1),
 	}
 	for _, w := range windows {
 		p.windows = append(p.windows, newWindow(w))
@@ -152,6 +155,7 @@ func (p *pool) acquire(ctx context.Context, cost Cost, service bool) (*hold, err
 		}
 		if wait == 0 {
 			earliest, _, _ := p.clock.Now()
+			p.depart()
 			return &hold{p, cost, earliest}, nil
 		}
 		until := time.Now().Add(wait)
@@ -215,6 +219,30 @@ func (p *pool) enter(ctx context.Context) error {
 		p.leave()
 	}
 	return ctx.Err()
+}
+
+// depart lets the next request in, if one more may be on its way.
+func (p *pool) depart() {
+	p.mu.Lock()
+	p.away++
+	p.full = p.away >= p.parallel
+	full := p.full
+	p.mu.Unlock()
+	if !full {
+		p.leave()
+	}
+}
+
+// arrive lets the next request in, if it waits for the end of this one.
+func (p *pool) arrive() {
+	p.mu.Lock()
+	p.away--
+	full := p.full
+	p.full = false
+	p.mu.Unlock()
+	if full {
+		p.leave()
+	}
 }
 
 // leave hands the pool over to the next in the queue.
@@ -295,6 +323,7 @@ func (p *pool) charge(cost Cost, service bool) (time.Duration, error) {
 	}
 	for _, w := range p.windows {
 		w.used += cost.of(w.Kind)
+		w.away += cost.of(w.Kind)
 	}
 	return 0, nil
 }
@@ -304,14 +333,16 @@ func (h *hold) refund() {
 	p := h.pool
 	p.mu.Lock()
 	for _, w := range p.windows {
+		n := h.cost.of(w.Kind)
+		w.away = max(0, w.away-n)
 		if w.Sliding {
 			w.slide(time.Now())
 		} else {
-			w.used = max(0, w.used-h.cost.of(w.Kind))
+			w.used = max(0, w.used-n)
 		}
 	}
 	p.mu.Unlock()
-	p.leave()
+	p.arrive()
 }
 
 // result is what is known when a request has ended.
@@ -342,6 +373,7 @@ func (h *hold) done(now time.Time, r *Reply) (res result) {
 			shown = w
 			res.cost, res.expected = n, w.used
 		}
+		w.away = max(0, w.away-n) // the window may be newer than the request
 		if w.Sliding {
 			if at := now; n > 0 {
 				if r == nil {
@@ -375,7 +407,7 @@ func (h *hold) done(now time.Time, r *Reply) (res result) {
 		}
 	}
 	p.mu.Unlock()
-	p.leave()
+	p.arrive()
 	return res
 }
 

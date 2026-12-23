@@ -41,9 +41,10 @@ type limits struct {
 }
 
 type poolLimits struct {
-	Usage   string       `json:"usage"`          // who counts what is used
-	Fixed   bool         `json:"fixed,omitzero"` // open from the start: the exchange does not tell these limits, or not always
-	Windows []fileWindow `json:"windows"`
+	Usage    string       `json:"usage"`             // who counts what is used
+	Fixed    bool         `json:"fixed,omitzero"`    // open from the start: the exchange does not tell these limits, or not always
+	Parallel int          `json:"parallel,omitzero"` // how many may be on their way at a time; 0: one. Only if usage is none
+	Windows  []fileWindow `json:"windows"`
 }
 
 const (
@@ -69,6 +70,8 @@ type socket struct {
 	Messages int      `json:"messages,omitzero"` // that we may send in every Every; 0: no limit
 	Every    interval `json:"every,omitzero"`
 	Streams  int      `json:"streams,omitzero"`
+	Request  int      `json:"request,omitzero"` // bytes in one message of ours, of a host with streams
+	Load     int      `json:"load,omitzero"`    // bytes a second that a connection is planned for, of a host with streams
 	Lifetime interval `json:"lifetime"`
 }
 
@@ -79,7 +82,7 @@ func (h host) check(pools map[string]poolLimits) error {
 		}
 	}
 	if s := h.Socket; s != nil {
-		if s.Lifetime <= 0 || s.Streams < 0 || (s.Messages != 0) != (s.Every != 0) || s.Every < 0 || s.Messages != 0 && s.Messages < minMessages {
+		if (s.Streams > 0) != (s.Request > 0) || (s.Streams > 0) != (s.Load > 0) || s.Request < 0 || s.Load < 0 || s.Lifetime <= 0 || s.Streams < 0 || (s.Messages != 0) != (s.Every != 0) || s.Every < 0 || s.Messages != 0 && s.Messages < minMessages {
 			return fmt.Errorf("invalid socket %+v", *s)
 		}
 	}
@@ -144,6 +147,9 @@ func decodeLimits(data []byte) (limits, error) {
 	for name, p := range l.Pools {
 		if p.Usage != usageReply && p.Usage != usageNone {
 			return limits{}, fmt.Errorf("%s: usage %q", name, p.Usage)
+		}
+		if p.Parallel < 0 || p.Parallel > 1 && !(p.Fixed && p.Usage == usageNone) {
+			return limits{}, fmt.Errorf("%s: parallel %d", name, p.Parallel)
 		}
 		if len(p.Windows) == 0 {
 			return limits{}, fmt.Errorf("%s: no windows", name)

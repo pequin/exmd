@@ -15,6 +15,7 @@
 package wire
 
 import (
+	"bytes"
 	"encoding/json/v2"
 	"fmt"
 	"net/http"
@@ -191,6 +192,31 @@ func (r *Reader) Message(msg []byte) (Message, error) {
 		return Message{}, err
 	}
 	return m, nil
+}
+
+var (
+	eventStart = []byte(`{"stream":"`)
+	eventData  = []byte(`","data":`)
+)
+
+// Event takes an event out of an envelope that looks exactly as the exchange
+// makes it, {"stream":"btcusdt@trade","data":…}, without parsing it. Data is
+// not checked: the Reader of the event does that. If the envelope looks
+// different, or more has been put in it after the data, that is for Message.
+func Event(msg []byte) (stream, data []byte, ok bool) {
+	rest, ok := bytes.CutPrefix(msg, eventStart)
+	if !ok {
+		return nil, nil, false
+	}
+	end := bytes.IndexByte(rest, '"')
+	if end < 0 || !bytes.HasPrefix(rest[end:], eventData) || rest[len(rest)-1] != '}' {
+		return nil, nil, false
+	}
+	stream = rest[:end]
+	if bytes.IndexByte(stream, '\\') >= 0 {
+		return nil, nil, false
+	}
+	return stream, rest[end+len(eventData) : len(rest)-1], true
 }
 
 func (m *Message) refuse() *Error {

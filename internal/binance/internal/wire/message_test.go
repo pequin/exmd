@@ -28,6 +28,7 @@ import (
 	"unicode"
 
 	"github.com/pequin/exmd/internal/binance/internal/pool"
+	"github.com/pequin/exmd/internal/market"
 	"github.com/pequin/exmd/internal/stamp"
 )
 
@@ -118,6 +119,9 @@ func TestStreams(t *testing.T) {
 				continue
 			}
 			stream := string(m.Stream)
+			if name, data, ok := Event(line); ok != (stream != "") || string(name) != stream || ok && string(data) != string(m.Data) {
+				t.Errorf("%s: without parsing %q, %s", stream, name, data)
+			}
 			switch { // two streams were recorded on /ws/, without the envelope
 			case stream == "" && line[0] == '[':
 				stream = "!miniTicker@arr"
@@ -497,7 +501,7 @@ func TestRequest(t *testing.T) {
 type book struct {
 	event, trade      stamp.Time
 	first, last, prev int64
-	bids, asks        []Level
+	bids, asks        []market.Level
 }
 
 var bookFields = Need("E", "T", "U", "u", "pu", "b", "a")
@@ -576,4 +580,29 @@ func BenchmarkDepth(b *testing.B) {
 			b.Fatal(err)
 		}
 	}
+}
+
+func FuzzEvent(f *testing.F) {
+	for _, name := range []string{"spot.jsonl", "linear.jsonl"} {
+		for _, line := range lines(f, name) {
+			f.Add(line)
+		}
+	}
+	for _, s := range []string{
+		`{"stream":"a","data":1}`, `{"stream":"a","data":1,"more":2}`, `{"stream":"a\u0062","data":1}`, `{"stream":"a","data":}`,
+		`{"stream":"a","data":1`, `{"stream":"`, `{"stream":"a"}`, `{"stream": "a","data":1}`, `{"data":1,"stream":"a"}`, `{"result":null,"id":1}`,
+		`{"stream":"a","data":[1]}`, `{"stream":"a","data":1} `, `[]`, ``,
+	} {
+		f.Add([]byte(s))
+	}
+	var r Reader
+	f.Fuzz(func(t *testing.T, msg []byte) {
+		stream, data, ok := Event(msg)
+		if !ok || !jsontext.Value(data).IsValid(jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true)) {
+			return
+		}
+		if m, err := r.Message(msg); err == nil && (m.Answer || string(m.Stream) != string(stream) || string(m.Data) != string(bytes.TrimSpace(data))) {
+			t.Errorf("%s: %q and %q, want %+v", msg, stream, data, m)
+		}
+	})
 }

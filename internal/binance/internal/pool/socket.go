@@ -26,6 +26,8 @@ const minMessages = 3
 // a new one for the next.
 type Socket struct {
 	Streams  int           // how many streams it may have; 0 on a host that has none
+	Request  int           // how long a message of ours may be, in bytes; 0 on a host without streams
+	Load     float64       // how many bytes a second we let one connection carry; 0 likewise
 	Lifetime time.Duration // after that the exchange closes it
 
 	gap  time.Duration // between messages; 0: no limit
@@ -40,7 +42,7 @@ func (s *Set) Socket(host string) *Socket {
 	if l == nil {
 		return nil
 	}
-	c := &Socket{Streams: l.Streams, Lifetime: time.Duration(l.Lifetime), turn: make(chan struct{}, 1)}
+	c := &Socket{Streams: l.Streams, Request: l.Request, Load: float64(l.Load), Lifetime: time.Duration(l.Lifetime), turn: make(chan struct{}, 1)}
 	if l.Messages > 0 {
 		// The exchange counts messages as they arrive. If the network stalls
 		// for a whole interval, those of two intervals arrive together, and
