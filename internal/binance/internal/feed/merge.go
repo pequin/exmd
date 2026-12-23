@@ -57,13 +57,14 @@ type stream[E any] struct {
 	f            *Feed[E]
 	symbol, name string // "BTCUSDT", "btcusdt@trade"
 
-	mu      sync.Mutex   // held while an event is given out, so that they go one by one
-	last    atomic.Int64 // the number of the last event given out; written under mu
-	at      atomic.Int64 // when that was, by Feed.now
-	held    []held       // those that wait, in order
-	spare   *parser[E]   // for them
-	waking  bool         // a timer runs for them
-	strikes int          // how many times in a row the numbers looked as if they had started anew
+	mu      sync.Mutex       // held while an event is given out, so that they go one by one
+	last    atomic.Int64     // the number of the last event given out; written under mu
+	at      atomic.Int64     // when that was, by Feed.now
+	held    []held           // those that wait, in order
+	spare   *parser[E]       // for them
+	lanes   map[string]int64 // last, of each lane
+	waking  bool             // a timer runs for them
+	strikes int              // how many times in a row the numbers looked as if they had started anew
 
 	wanted atomic.Bool // it is so between Add and Remove
 	fresh  atomic.Bool // forget the past before the next event
@@ -128,12 +129,12 @@ func (s *stream[E]) take(by *link[E], o Order, e *E, data []byte) {
 	}
 	if s.fresh.Swap(false) {
 		s.last.Store(none)
-		s.held = nil
+		s.held, s.lanes = nil, nil
 	}
-	last := s.last.Load()
+	last := s.before(o)
 	switch {
 	case last != none && o.Last < last+s.f.kind.Apart:
-		if !s.anew(by, o) {
+		if !s.anew(by, o, last) {
 			s.f.repeats.Add(1)
 			return
 		}
@@ -172,17 +173,37 @@ func (s *stream[E]) follows(o Order) bool {
 	}
 }
 
+// before returns the number of the last event in the lane of this one.
+func (s *stream[E]) before(o Order) int64 {
+	if o.Lane == "" {
+		return s.last.Load()
+	}
+	if n, ok := s.lanes[o.Lane]; ok {
+		return n
+	}
+	return none
+}
+
 func (s *stream[E]) give(o Order, e *E) {
+	if o.Lane != "" {
+		if s.lanes == nil {
+			s.lanes = map[string]int64{}
+		}
+		s.lanes[o.Lane] = o.Last
+	}
 	s.last.Store(o.Last)
 	s.at.Store(s.f.now())
 	s.strikes = 0
+	if o.Void {
+		return
+	}
 	s.f.events.Add(1)
 	s.f.emit(e)
 }
 
 // anew reports whether the exchange has started to count anew.
-func (s *stream[E]) anew(by *link[E], o Order) bool {
-	if o.Last >= s.last.Load() || s.f.now()-s.at.Load() < int64(idle) || by.pace.Behind() >= time.Second {
+func (s *stream[E]) anew(by *link[E], o Order, last int64) bool {
+	if o.Last >= last || s.f.now()-s.at.Load() < int64(idle) || by.pace.Behind() >= time.Second {
 		s.strikes = 0
 		return false
 	}

@@ -71,9 +71,9 @@ type Kind[E any] struct {
 	// not sure. nil: never sure. Number makes one.
 	Key func(data []byte) (last int64, ok bool)
 
-	// Newest: only the newest event matters, and those that are missing do not.
-	// An event counts as newer if its number is higher by Apart at least; 0 is
-	// taken for 1.
+	// Newest: only the newest event matters, that of each Lane, and those that
+	// are missing do not. An event counts as newer if its number is higher by
+	// Apart at least; 0 is taken for 1.
 	Newest bool
 	Apart  int64
 
@@ -88,7 +88,17 @@ type Kind[E any] struct {
 // Order is what an event covers, by the numbers of the exchange: from First to
 // Last. Prev is the Last of the event before it if the exchange tells that, else
 // 0; then First follows the Last before it.
-type Order struct{ First, Last, Prev int64 }
+//
+// Lane is for streams that are several in one, of kind Newest and without a
+// Key: events of different lanes are not newer or older than each other.
+//
+// Void: the event has a number and nothing else. It counts, but is not given
+// out.
+type Order struct {
+	First, Last, Prev int64
+	Lane              string
+	Void              bool
+}
 
 // Number returns a Key that takes the first field with this name whose value is
 // a whole number without quotes. unit is what a one of it is in Order.Last.

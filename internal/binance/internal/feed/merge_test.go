@@ -107,7 +107,7 @@ func (j *joint) copy() (*link[event], *pace) {
 
 func (j *joint) take(l *link[event], o Order) {
 	e := event{"BTCUSDT", o}
-	if j.x.repeated(o.Last) {
+	if o.Lane == "" && j.x.repeated(o.Last) { // no Key with lanes
 		return
 	}
 	data := []byte(text(o))
@@ -254,6 +254,51 @@ func TestMerge(t *testing.T) {
 		j.take(a, one(200))
 		j.take(a, one(300))
 		j.see("no waiting", []int64{100, 210, 300})
+	})
+	lane := func(name string, n int64) Order { return Order{First: n, Last: n, Lane: name} }
+	run("lanes", newest, func(t *testing.T, j *joint) {
+		a, _ := j.copy()
+		b, _ := j.copy()
+		j.take(a, lane("x", 100))
+		j.take(a, lane("y", 100)) // at the same time
+		j.take(a, lane("z", 95))
+		j.take(b, lane("y", 100)) // the other copy in another order
+		j.take(b, lane("z", 95))
+		j.take(b, lane("x", 109)) // not Apart
+		j.see("each by itself", []int64{100, 100, 95})
+		j.take(b, lane("z", 105))
+		j.take(b, lane("x", 110))
+		j.take(a, lane("x", 100))
+		j.see("newer", []int64{105, 110})
+		time.Sleep(2 * idle)
+		for range 2 * proof {
+			j.take(b, lane("z", 105)) // behind the others, but no older than the last z
+		}
+		j.see("a repeat much later", nil)
+		j.x.renew()
+		j.take(a, lane("x", 50))
+		j.see("the past is forgotten", []int64{50})
+	})
+	run("void", testKind, func(t *testing.T, j *joint) {
+		a, _ := j.copy()
+		b, _ := j.copy()
+		void := func(n int64) Order { return Order{First: n, Last: n, Void: true} }
+		j.take(a, void(1))
+		j.take(a, one(2))
+		j.take(a, void(3))
+		j.take(b, void(3))
+		j.take(a, one(4))
+		j.see("not given out, not missing", []int64{2, 4})
+		j.take(b, one(7))
+		j.take(b, void(8))
+		j.take(b, one(9))
+		j.see("waiting", nil)
+		j.take(a, one(5))
+		j.take(a, void(6))
+		j.see("after it has waited", []int64{5, 7, 9})
+		if n := j.f.events.Load(); n != 5 {
+			t.Errorf("%d events", n)
+		}
 	})
 	run("numbers start anew", testKind, func(t *testing.T, j *joint) {
 		a, at := j.copy()

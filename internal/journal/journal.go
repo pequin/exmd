@@ -48,6 +48,7 @@ const (
 	NoConnect  = "cannot connect"    // WARN
 	Lost       = "connection lost"   // WARN
 	Gap        = "data gap"          // WARN: some events of a stream are missing
+	Unfamiliar = "unknown value"     // WARN: a field has a value that we do not know; the event is given out
 	Reserve    = "reserve used"      // WARN: a request went the other way, by WS-API
 	Unknown    = "unknown limit"     // WARN: the exchange has a limit that we do not count
 	Limits     = "limits loaded"     // INFO: a pool is open

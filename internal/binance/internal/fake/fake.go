@@ -72,7 +72,8 @@ func (s *WebSocket) Last() *Conn {
 
 // Conn is one connection, as the server sees it.
 type Conn struct {
-	N int // from 0 on, those that were refused not counted
+	N   int    // from 0 on, those that were refused not counted
+	URL string // what the client has asked for: the path and the query
 
 	conn net.Conn
 	mu   sync.Mutex
@@ -128,7 +129,7 @@ func (s *WebSocket) serve(n int, conn net.Conn) {
 		return
 	}
 
-	c := &Conn{conn: conn, wake: make(chan struct{}, 1)}
+	c := &Conn{URL: req.RequestURI, conn: conn, wake: make(chan struct{}, 1)}
 	s.mu.Lock()
 	c.N = len(s.conns)
 	s.conns = append(s.conns, c)

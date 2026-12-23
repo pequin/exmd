@@ -77,7 +77,7 @@ var blockTrades = feed.Kind[market.Trade]{
 	Order: func(t *market.Trade) feed.Order { return one(t.ID) },
 }
 
-// BlockTrades is the large deals made past the order book, OffBook. There are a
+// BlockTrades is the large deals made past the order book, of kind Block. There are a
 // few a year. Their numbers are not those of Trades and start at 0 for every
 // symbol.
 //
@@ -114,7 +114,7 @@ func readTrade(r *wire.Reader, symbol string, t *market.Trade) {
 
 func readBlockTrade(r *wire.Reader, symbol string, t *market.Trade) {
 	readTrade(r, symbol, t)
-	t.OffBook = true
+	t.Kind = market.Block
 }
 
 var diffs = feed.Kind[market.Diff]{
