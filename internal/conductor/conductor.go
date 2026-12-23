@@ -22,7 +22,8 @@
 // going to do such a thing asks it first. It lets one do it at a time, the most
 // urgent first and in turn between the exchanges, and in a burst it lets only
 // that through which saves data. Second copies are opened as long as hardly any
-// connection is behind.
+// connection is behind; when all is calm, several at a time and next to anything
+// else, since a stream with one copy is a stream at risk.
 //
 // It also watches the machine. If the processor or the memory runs short, it
 // says so (Tight), and those who can do with less let go of it.
@@ -30,6 +31,7 @@ package conductor
 
 import (
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -71,7 +73,11 @@ const (
 	// that one who has forgotten to say done does not stop the rest.
 	lease = 45 * time.Second
 
+	// together is how many second copies may be on their way at once.
+	together = 4
+
 	// A pause after every action, so that its load can be seen before the next.
+	// Those that go together do not begin together either.
 	pause      = 250 * time.Millisecond
 	pauseBurst = time.Second
 
@@ -106,8 +112,7 @@ type Conductor struct {
 	// There may be a lot to relieve at once, and meanwhile streams that have
 	// lost a copy would live on the other one. So these two take turns.
 	relieved bool
-	running  *request
-	until    time.Time // the end of the lease of running
+	running  []*request
 	next     time.Time // the end of the pause
 	state    State
 	bad      time.Time // when something was wrong last
@@ -125,6 +130,7 @@ type request struct {
 	p      Priority
 	start  func(done func())
 	gone   bool
+	until  time.Time // the end of its lease
 }
 
 // Member is one who asks: an exchange. Members of the same need go in turn.
@@ -260,8 +266,8 @@ func (c *Conductor) run() {
 
 func (c *Conductor) finish(r *request) {
 	c.mu.Lock()
-	if c.running == r {
-		c.running = nil
+	if i := slices.Index(c.running, r); i >= 0 {
+		c.running = slices.Delete(c.running, i, i+1)
 		c.next = time.Now().Add(c.pause())
 	}
 	c.mu.Unlock()
@@ -279,14 +285,20 @@ func (c *Conductor) pause() time.Duration {
 func (c *Conductor) pick(now time.Time) *request {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.running != nil {
-		if now.Before(c.until) {
-			return nil
+	restores, others := 0, 0
+	c.running = slices.DeleteFunc(c.running, func(r *request) bool {
+		if !now.Before(r.until) {
+			c.log.Warn(journal.Overdue, journal.Venue, r.member.name, "action", r.p.String(), "after", lease)
+			return true
 		}
-		c.log.Warn(journal.Overdue, journal.Venue, c.running.member.name, "action", c.running.p.String(), "after", lease)
-		c.running = nil
-	}
-	if now.Before(c.next) {
+		if r.p == Restore {
+			restores++
+		} else {
+			others++
+		}
+		return false
+	})
+	if now.Before(c.next) || c.state != Calm && len(c.running) > 0 {
 		return nil
 	}
 	last := Settle
@@ -301,7 +313,7 @@ func (c *Conductor) pick(now time.Time) *request {
 		order[0], order[1] = Restore, Relieve
 	}
 	for _, p := range order {
-		if p > last {
+		if p > last || p == Restore && restores >= together || p != Restore && others > 0 {
 			continue
 		}
 		for i := range c.members {
@@ -314,7 +326,9 @@ func (c *Conductor) pick(now time.Time) *request {
 					continue
 				}
 				c.turn = at + 1
-				c.running, c.until = r, now.Add(lease)
+				r.until = now.Add(lease)
+				c.running = append(c.running, r)
+				c.next = now.Add(c.pause())
 				c.relieved = p == Relieve
 				return r
 			}

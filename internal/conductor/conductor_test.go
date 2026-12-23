@@ -17,6 +17,7 @@ package conductor
 import (
 	"bytes"
 	"log/slog"
+	"maps"
 	"math"
 	"math/rand/v2"
 	"runtime/debug"
@@ -66,7 +67,7 @@ func (l lines) report(rate, behind int) {
 }
 
 // TestOneAtATime: whoever asks, one action runs at a time, with pauses, the
-// urgent first, the exchanges in turn.
+// urgent first, the exchanges in turn. Only second copies do not wait.
 func TestOneAtATime(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c, _ := start()
@@ -79,6 +80,11 @@ func TestOneAtATime(t *testing.T) {
 			m.Ask(p, func(done func()) {
 				mu.Lock()
 				defer mu.Unlock()
+				if p == Restore {
+					order = append(order, what)
+					time.AfterFunc(time.Second, done)
+					return
+				}
 				if running++; running > 1 {
 					t.Error("two at a time")
 				}
@@ -107,8 +113,70 @@ func TestOneAtATime(t *testing.T) {
 		time.Sleep(time.Minute)
 		mu.Lock()
 		defer mu.Unlock()
-		if got := strings.Join(order, " "); got != "a0 b1 b-restore a1 a2 a3 a-replace a-settle" {
+		if got := strings.Join(order, " "); got != "a0 b-restore a1 b1 a2 a3 a-replace a-settle" {
 			t.Errorf("order: %s", got)
+		}
+	})
+}
+
+// TestTogether: four second copies are opened at once when all is calm, one
+// after another, next to one move; in a burst everything is one at a time.
+func TestTogether(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, _ := start()
+		defer c.Close()
+		a, b := c.Join("binance"), c.Join("kraken")
+		l := open(a, 6)
+		var mu sync.Mutex
+		now, most := map[Priority]int{}, map[string]int{}
+		var last time.Time
+		ask := func(m *Member, p Priority) {
+			m.Ask(p, func(done func()) {
+				mu.Lock()
+				defer mu.Unlock()
+				if d := time.Since(last); d < pause {
+					t.Errorf("%v only %v after the last has begun", p, d)
+				}
+				last = time.Now()
+				now[p]++
+				most[p.String()] = max(most[p.String()], now[p])
+				most["all"] = max(most["all"], now[Restore]+now[Relieve])
+				most["done"]++
+				time.AfterFunc(4*time.Second, func() {
+					mu.Lock()
+					now[p]--
+					mu.Unlock()
+					done()
+				})
+			})
+		}
+		round := func(bytes, seconds int) map[string]int {
+			mu.Lock()
+			clear(most)
+			mu.Unlock()
+			for range 20 {
+				ask(a, Restore)
+				ask(b, Restore)
+				ask(b, Relieve)
+				synctest.Wait()
+			}
+			for range seconds {
+				l.report(bytes, 0)
+				time.Sleep(time.Second)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			return maps.Clone(most)
+		}
+		if got := round(1_000_000, 90); got["restore"] != 4 || got["relieve"] != 1 || got["all"] != 5 || got["done"] != 60 {
+			t.Errorf("calm: %v", got)
+		}
+		for range 7 {
+			l.report(8_000_000, 0)
+			time.Sleep(time.Second)
+		}
+		if got := round(8_000_000, 40); c.State() != Burst || got["restore"] != 1 || got["relieve"] != 1 || got["all"] != 1 {
+			t.Errorf("%v: %v", c.State(), got)
 		}
 	})
 }
