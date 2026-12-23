@@ -1,0 +1,681 @@
+// Copyright 2026 Vasiliy Vdovin
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package session
+
+import (
+	"bytes"
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"math/rand/v2"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/pequin/wscl"
+
+	"github.com/pequin/exmd/internal/binance/internal/fake"
+	"github.com/pequin/exmd/internal/binance/internal/pool"
+)
+
+const (
+	weights = `{"stream": {"dial": {"charges": [{"pool": "handshake", "connections": 1}]}}}`
+	limits  = `{"pools": {"handshake": {"usage": "none", "fixed": true, "windows": [{"kind": "connections", "every": "5m", "limit": 300, "sliding": true}]}},
+		"hosts": {"stream": {"socket": {"messages": 5, "every": "1s", "streams": 1024, "lifetime": "24h"}}}}`
+)
+
+// feed is an owner that takes a stream of numbers, as those of trades. It says
+// "sub" and is ready at the answer "ok".
+type feed struct {
+	t      *testing.T
+	inside atomic.Int32
+
+	mu      sync.Mutex
+	opened  []*Conn
+	last    int
+	got     int
+	double  int
+	gaps    int
+	closed  []error
+	slow    time.Duration
+	onText  func(c *Conn, text string) // instead of all that
+	pending map[*Conn]bool             // open, not closed
+}
+
+// enter begins a call that takes the given time. The mutex is not held over it:
+// a goroutine that waits for a mutex stops the time of a bubble.
+func (f *feed) enter(takes time.Duration) func() {
+	if f.inside.Add(1) != 1 {
+		f.t.Error("two calls at a time")
+	}
+	time.Sleep(takes)
+	f.mu.Lock()
+	return func() { f.mu.Unlock(); f.inside.Add(-1) }
+}
+
+func (f *feed) Opened(c *Conn) {
+	defer f.enter(0)()
+	f.opened = append(f.opened, c)
+	if f.pending == nil {
+		f.pending = map[*Conn]bool{}
+	}
+	f.pending[c] = true
+	c.Send([]byte("sub"))
+}
+
+func (f *feed) Message(c *Conn, msg []byte) {
+	defer f.enter(f.slow)()
+	if !f.pending[c] {
+		f.t.Error("a message of a connection that is not open")
+	}
+	text := string(msg)
+	if f.onText != nil {
+		f.onText(c, text)
+		return
+	}
+	if text == "ok" {
+		c.Ready()
+		return
+	}
+	n, err := strconv.Atoi(text)
+	if err != nil {
+		f.t.Error(err)
+	}
+	switch {
+	case f.last > 0 && n <= f.last:
+		f.double++
+		return
+	case f.last > 0 && n > f.last+1:
+		f.gaps++
+	}
+	f.last = n
+	f.got++
+}
+
+func (f *feed) Closed(c *Conn, err error) {
+	defer f.enter(0)()
+	if !f.pending[c] {
+		f.t.Error("closed twice, or without having been open")
+	}
+	delete(f.pending, c)
+	f.closed = append(f.closed, err)
+}
+
+// conn returns the i-th connection there was.
+func (f *feed) conn(i int) *Conn {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.opened[i]
+}
+
+func (f *feed) see(look func()) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	look()
+}
+
+type logs struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (l *logs) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.b.Write(p)
+}
+
+func (l *logs) count(event string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return strings.Count(l.b.String(), "msg="+event)
+}
+
+func start(t *testing.T, server *fake.WebSocket, f *feed) (*Session, *logs) {
+	t.Helper()
+	l := &logs{}
+	log := slog.New(slog.NewTextHandler(l, nil))
+	set, err := pool.Open(pool.Config{Weights: []byte(weights), Limits: []byte(limits), Log: log})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.t = t
+	return Open(Config{Host: "stream", URL: "ws://exchange", Set: set, Log: log, Options: []wscl.Option{wscl.NetDialer(server.Dial)}}, f), l
+}
+
+// numbers makes the server send a number every step to all who have said
+// "sub", the same to everybody, until stop.
+func numbers(server *fake.WebSocket, step time.Duration) (stop func()) {
+	var mu sync.Mutex
+	in := map[*fake.Conn]bool{}
+	server.Message = func(c *fake.Conn, msg []byte) {
+		mu.Lock()
+		defer mu.Unlock()
+		in[c] = true
+		c.Send("ok")
+	}
+	done := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		for n := 1; ; n++ {
+			select {
+			case <-time.After(step):
+			case <-done:
+				return
+			}
+			mu.Lock()
+			for c := range in {
+				c.Send(strconv.Itoa(n))
+			}
+			mu.Unlock()
+		}
+	})
+	return func() { close(done); wg.Wait() }
+}
+
+// TestLifetime: a day passes, connections are replaced before the exchange
+// closes them, and nothing is lost.
+func TestLifetime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server := &fake.WebSocket{Handshake: 300 * time.Millisecond}
+		stop := numbers(server, 20*time.Second)
+		f := &feed{}
+		s, l := start(t, server, f)
+		begin := time.Now()
+		time.Sleep(4 * 24 * time.Hour)
+		s.Close()
+		stop()
+		if n := len(server.Attempts()); n != 5 || l.count("replacing") != 4 || l.count(`"connection lost"`) != 0 {
+			t.Errorf("%d connections in four days, log: %s", n, l.b.String())
+		}
+		for i, at := range server.Attempts()[1:] {
+			if age := at.Sub(server.Attempts()[i]); age < 22*time.Hour+29*time.Minute || age > 23*time.Hour+31*time.Minute {
+				t.Errorf("replaced after %v", age)
+			}
+		}
+		if f.gaps > 0 || f.got < int(time.Since(begin).Seconds())/20-5 {
+			t.Errorf("%d numbers, %d gaps", f.got, f.gaps)
+		}
+		for i, err := range f.closed {
+			if want := []error{ErrReplaced, ErrClosed}[i/4]; err != want {
+				t.Errorf("closed %d: %v", i, err)
+			}
+		}
+	})
+}
+
+// TestReplace: the owner asks for another connection; both bring data until
+// the new one is ready.
+func TestReplace(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server := &fake.WebSocket{Handshake: 300 * time.Millisecond}
+		stop := numbers(server, 10*time.Millisecond)
+		defer stop()
+		f := &feed{}
+		s, _ := start(t, server, f)
+		defer s.Close()
+		time.Sleep(5 * time.Second)
+		for i := range 5 {
+			var c *Conn
+			f.see(func() { c = f.opened[len(f.opened)-1] })
+			c.Replace("test")
+			c.Replace("twice is once")
+			time.Sleep(5 * time.Second)
+			f.see(func() {
+				if f.gaps > 0 || len(f.opened) != i+2 || len(f.closed) != i+1 || f.closed[i] != ErrReplaced {
+					t.Errorf("%d: %d gaps, %d open, closed %v", i, f.gaps, len(f.opened), f.closed)
+				}
+			})
+			c.Replace("it is gone") // does nothing
+		}
+	})
+}
+
+// TestReplaceFails: the next connection does not get ready, breaks or is
+// refused; the current one goes on until one works.
+func TestReplaceFails(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server := &fake.WebSocket{Accept: func(n int) (int, http.Header, string) {
+			switch n {
+			case 1:
+				return 0, nil, ""
+			case 2:
+				return 503, nil, "<html>"
+			}
+			return 101, nil, ""
+		}}
+		stop := numbers(server, 100*time.Millisecond)
+		defer stop()
+		answer := server.Message
+		server.Message = func(c *fake.Conn, msg []byte) {
+			switch c.N {
+			case 1: // never answers
+			case 2:
+				c.Break()
+			default:
+				answer(c, msg)
+			}
+		}
+		f := &feed{}
+		s, l := start(t, server, f)
+		defer s.Close()
+		time.Sleep(5 * time.Second)
+		f.conn(0).Replace("test")
+		time.Sleep(2 * time.Minute)
+		f.see(func() {
+			if f.gaps > 0 || len(f.closed) != 3 || f.closed[0] != ErrNotReady || f.closed[2] != ErrReplaced || !errors.Is(f.closed[1], wscl.ErrConnectionLost) {
+				t.Errorf("%d gaps, closed %v", f.gaps, f.closed)
+			}
+		})
+		if l.count("refused") != 1 || l.count(`"cannot connect"`) != 1 || l.count(`"connection lost"`) != 2 || l.count(`"connection lost" host=stream reason="not ready"`) != 1 || l.count(`"connection lost" host=stream reason=broken`) != 1 || l.count("replacing") != 1 {
+			t.Errorf("log: %s", l.b.String())
+		}
+	})
+}
+
+// TestReplaceBroken: the current connection breaks while the next one is on
+// its way. The next one takes its place at once.
+func TestReplaceBroken(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server := &fake.WebSocket{Handshake: time.Second}
+		stop := numbers(server, 100*time.Millisecond)
+		defer stop()
+		f := &feed{}
+		s, _ := start(t, server, f)
+		defer s.Close()
+		time.Sleep(5 * time.Second)
+		f.conn(0).Replace("test")
+		time.Sleep(500 * time.Millisecond)
+		server.Last().Break()
+		time.Sleep(5 * time.Second)
+		f.see(func() {
+			if len(f.opened) != 2 || len(f.closed) != 1 || f.gaps != 1 {
+				t.Errorf("%d open, closed %v, %d gaps", len(f.opened), f.closed, f.gaps)
+			}
+		})
+		// It counts as current: it can be replaced in turn.
+		f.conn(1).Replace("test")
+		time.Sleep(5 * time.Second)
+		f.see(func() {
+			if len(f.opened) != 3 || f.closed[1] != ErrReplaced {
+				t.Errorf("%d open, closed %v", len(f.opened), f.closed)
+			}
+		})
+	})
+}
+
+// TestSilent: a cable is cut. A quiet connection that answers Ping is fine.
+func TestSilent(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server := &fake.WebSocket{Message: func(c *fake.Conn, _ []byte) { c.Send("ok") }}
+		f := &feed{}
+		s, l := start(t, server, f)
+		defer s.Close()
+		time.Sleep(time.Hour)
+		if n := len(server.Attempts()); n != 1 {
+			t.Fatalf("%d connections in a quiet hour", n)
+		}
+		if _, pings := server.Last().Texts(); pings < 300 || pings > 360 {
+			t.Errorf("%d Pings in a quiet hour", pings)
+		}
+		cut := time.Now()
+		server.Last().Mute()
+		for len(server.Attempts()) == 1 {
+			time.Sleep(100 * time.Millisecond)
+		}
+		if took := time.Since(cut); took > 18*time.Second {
+			t.Errorf("found out after %v", took)
+		}
+		time.Sleep(time.Second)
+		f.see(func() {
+			if len(f.closed) != 1 || f.closed[0] != ErrSilent || len(f.opened) != 2 {
+				t.Errorf("closed %v", f.closed)
+			}
+		})
+		server.Last().Break()
+		time.Sleep(time.Second)
+		server.Last().Shut(1001)
+		time.Sleep(10 * time.Second)
+		f.conn(3).Fail(errors.New("no use"))
+		time.Sleep(10 * time.Second)
+		// All within a minute, and yet none of them hides another.
+		for _, reason := range []string{"silent", "broken", `"closed by the exchange"`, `"given up"`} {
+			if l.count(`"connection lost" host=stream reason=`+reason) != 1 {
+				t.Errorf("%s: log: %s", reason, l.b.String())
+			}
+		}
+	})
+}
+
+// TestSlowOwner: an owner that takes a minute over a message is not silence of
+// the exchange, on this connection and on the other.
+func TestSlowOwner(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server := &fake.WebSocket{Message: func(c *fake.Conn, _ []byte) { c.Send("ok") }}
+		f := &feed{slow: time.Minute}
+		f.onText = func(c *Conn, text string) {
+			if text == "ok" {
+				c.Ready()
+			}
+		}
+		s, _ := start(t, server, f)
+		// The answer itself takes the minute, which is too long to get ready.
+		time.Sleep(10 * time.Second)
+		f.conn(0).Ready()
+		time.Sleep(10 * time.Minute)
+		f.conn(0).Replace("test")
+		time.Sleep(time.Second)
+		f.conn(1).Ready()
+		time.Sleep(10 * time.Minute)
+		if n := len(server.Attempts()); n != 2 {
+			t.Errorf("%d connections", n)
+		}
+		s.Close()
+		if f.closed[0] != ErrReplaced || f.closed[1] != ErrClosed {
+			t.Errorf("closed %v", f.closed)
+		}
+	})
+}
+
+// TestBackoff: attempts become rare while the exchange is away, and a
+// connection that has lived for good starts anew at once.
+func TestBackoff(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server := &fake.WebSocket{Accept: func(n int) (int, http.Header, string) {
+			if n < 20 {
+				return 0, nil, ""
+			}
+			return 101, nil, ""
+		}}
+		server.Message = func(c *fake.Conn, _ []byte) { c.Send("ok") }
+		f := &feed{}
+		s, l := start(t, server, f)
+		defer s.Close()
+		time.Sleep(20 * time.Minute)
+		at := server.Attempts()
+		if len(at) != 21 {
+			t.Fatalf("%d attempts", len(at))
+		}
+		for i := range 20 {
+			most := min(time.Second<<min(i, 10), maxDelay)
+			if d := at[i+1].Sub(at[i]); d < most/2 || d > most {
+				t.Errorf("pause %d is %v, want up to %v", i, d, most)
+			}
+		}
+		if n := l.count(`"cannot connect"`); n < 5 || n > 9 {
+			t.Errorf("%d records of 20 failures in 8 minutes", n)
+		}
+
+		server.Last().Break()
+		synctest.Wait()
+		time.Sleep(time.Millisecond)
+		if at := server.Attempts(); len(at) != 22 {
+			t.Error("a good connection does not start anew at once")
+		}
+		// But if it breaks again and again, it does not hurry.
+		before := len(server.Attempts())
+		for range 600 {
+			time.Sleep(time.Second)
+			if c := server.Last(); c.Alive() {
+				c.Break()
+			}
+		}
+		if n := len(server.Attempts()) - before; n > 40 {
+			t.Errorf("%d attempts in 10 minutes", n)
+		}
+	})
+}
+
+// TestBan: a ban at the handshake is waited out to the end.
+func TestBan(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server := &fake.WebSocket{Accept: func(n int) (int, http.Header, string) {
+			if n == 0 {
+				return 418, http.Header{"Retry-After": {"7200"}}, `{"code":-1003,"msg":"Way too many requests; IP banned."}`
+			}
+			return 101, nil, ""
+		}}
+		server.Message = func(c *fake.Conn, _ []byte) { c.Send("ok") }
+		f := &feed{}
+		s, l := start(t, server, f)
+		defer s.Close()
+		time.Sleep(3 * time.Hour)
+		at := server.Attempts()
+		if len(at) != 2 {
+			t.Fatalf("%d attempts", len(at))
+		}
+		if d := at[1].Sub(at[0]); d < 2*time.Hour || d > 2*time.Hour+5*time.Second {
+			t.Errorf("the next attempt after %v", d)
+		}
+		if l.count("banned") != 1 || l.count("refused") != 0 {
+			t.Errorf("log: %s", l.b.String())
+		}
+	})
+}
+
+// TestSend: what the owner sends goes in order, no faster than the exchange
+// allows, and does not go over to the next connection.
+func TestSend(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var mu sync.Mutex
+		got := map[int][]string{}
+		server := &fake.WebSocket{Message: func(c *fake.Conn, msg []byte) {
+			mu.Lock()
+			defer mu.Unlock()
+			got[c.N] = append(got[c.N], string(msg))
+			c.Send("ok")
+		}}
+		f := &feed{}
+		s, _ := start(t, server, f)
+		defer s.Close()
+		time.Sleep(time.Second)
+		for i := range 20 {
+			f.conn(0).Send(fmt.Append(nil, i))
+		}
+		time.Sleep(5 * time.Second)
+		server.Last().Break()
+		time.Sleep(time.Minute)
+		f.conn(0).Send([]byte("nobody hears it"))
+		f.conn(0).Ready()
+		f.conn(0).Fail(errors.New("late"))
+		time.Sleep(time.Minute)
+		mu.Lock()
+		defer mu.Unlock()
+		if a, b := strings.Join(got[0], " "), strings.Join(got[1], " "); !strings.HasPrefix(a, "sub 0 1 2 3 4 5") || len(got[0]) > 10 || b != "sub" {
+			t.Errorf("%q, then %q", a, b)
+		}
+		texts, _ := server.Conns()[0].Texts()
+		for i := range texts[1:] {
+			if d := texts[i+1].Sub(texts[i]); d < 666*time.Millisecond {
+				t.Errorf("%v between messages", d)
+			}
+		}
+	})
+}
+
+// TestFail: the owner finds that a connection is of no use.
+func TestFail(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		bad := errors.New("not what was asked for")
+		server := &fake.WebSocket{Message: func(c *fake.Conn, _ []byte) { c.Send("ok") }}
+		f := &feed{}
+		f.onText = func(c *Conn, _ string) {
+			if len(f.opened) == 1 {
+				c.Fail(bad) // from inside a call
+				return
+			}
+			c.Ready()
+		}
+		s, _ := start(t, server, f)
+		time.Sleep(time.Minute)
+		s.Close()
+		if len(f.opened) != 2 || f.closed[0] != bad || f.closed[1] != ErrClosed {
+			t.Errorf("%d open, closed %v", len(f.opened), f.closed)
+		}
+	})
+}
+
+// TestOpenedFirst: the exchange may talk as soon as it lets us in, but the owner
+// hears of the connection first.
+func TestOpenedFirst(t *testing.T) {
+	for range 200 {
+		synctest.Test(t, func(t *testing.T) {
+			server := &fake.WebSocket{Opened: func(c *fake.Conn) { c.Send("ok") }}
+			f := &feed{}
+			s, _ := start(t, server, f)
+			time.Sleep(time.Second)
+			s.Close()
+			if len(f.opened) != 1 {
+				t.Errorf("%d connections", len(f.opened))
+			}
+		})
+	}
+}
+
+// TestClose: Close ends the session whatever it is doing, soon, and the owner
+// hears nothing after it.
+func TestClose(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		server *fake.WebSocket
+		after  time.Duration
+		first  func(f *feed)
+	}{
+		{"at once", &fake.WebSocket{}, 0, nil},
+		{"during the handshake", &fake.WebSocket{Handshake: 5 * time.Second}, time.Second, nil},
+		{"open", &fake.WebSocket{}, 5 * time.Second, nil},
+		{"during a pause", &fake.WebSocket{Accept: func(int) (int, http.Header, string) { return 0, nil, "" }}, 2 * time.Minute, nil},
+		{"during a ban", &fake.WebSocket{Accept: func(int) (int, http.Header, string) { return 418, nil, "" }}, 10 * time.Second, nil},
+		{"while the next one connects", &fake.WebSocket{Handshake: 2 * time.Second}, time.Second, func(f *feed) { f.conn(0).Replace("test") }},
+		{"while the next one gets ready", &fake.WebSocket{}, time.Second, func(f *feed) { f.conn(0).Replace("test") }},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			f := &feed{onText: func(*Conn, string) {}}
+			s, _ := start(t, c.server, f)
+			if c.first != nil {
+				time.Sleep(5 * time.Second)
+				c.first(f)
+			}
+			time.Sleep(c.after)
+			begin := time.Now()
+			s.Close()
+			if took := time.Since(begin); took > time.Second {
+				t.Errorf("%s: takes %v", c.name, took)
+			}
+			f.see(func() {
+				if len(f.pending) > 0 || len(f.closed) != len(f.opened) {
+					t.Errorf("%s: %d open, %d closed", c.name, len(f.opened), len(f.closed))
+				}
+				f.pending = nil // a call now would be an error
+			})
+			attempts := len(c.server.Attempts())
+			time.Sleep(time.Hour)
+			if len(c.server.Attempts()) != attempts {
+				t.Errorf("%s: goes on after Close", c.name)
+			}
+			s.Close()
+		})
+	}
+}
+
+var (
+	firstSeed = flag.Uint64("first", 0, "the first seed of TestChaos")
+	seeds     = flag.Uint64("seeds", 40, "how many seeds TestChaos tries")
+)
+
+// TestChaos: connections break, go silent, are refused and replaced at random.
+// After all that there is data again, and every loss has a break to blame.
+func TestChaos(t *testing.T) {
+	for seed := *firstSeed; seed < *firstSeed+*seeds; seed++ {
+		synctest.Test(t, func(t *testing.T) {
+			r := rand.New(rand.NewPCG(seed, 3))
+			var mu sync.Mutex
+			luck := rand.New(rand.NewPCG(seed, 5)) // of the server
+			chance := func(n int) bool { mu.Lock(); defer mu.Unlock(); return luck.IntN(n) == 0 }
+			var calm atomic.Bool
+			server := &fake.WebSocket{Handshake: r.N(2 * time.Second), Accept: func(int) (int, http.Header, string) {
+				switch {
+				case calm.Load():
+				case chance(6):
+					return 0, nil, ""
+				case chance(10):
+					return 503, nil, ""
+				}
+				return 101, nil, ""
+			}}
+			stop := numbers(server, 500*time.Millisecond)
+			answer := server.Message
+			server.Message = func(c *fake.Conn, msg []byte) {
+				if calm.Load() || !chance(8) { // or it never gets ready
+					answer(c, msg)
+				}
+			}
+			f := &feed{}
+			s, _ := start(t, server, f)
+			breaks := 0
+			for range 40 {
+				time.Sleep(time.Duration(r.Int64N(int64(40 * time.Second))))
+				all := server.Conns()
+				if len(all) == 0 {
+					continue
+				}
+				c := all[max(0, len(all)-1-r.IntN(2))]
+				switch what := r.IntN(6); {
+				case what < 3:
+					f.see(func() {
+						if len(f.opened) > 0 {
+							f.opened[len(f.opened)-1].Replace("chaos")
+						}
+					})
+				case what == 3 && c.Alive():
+					breaks++
+					c.Break()
+				case what == 4 && c.Alive():
+					breaks++
+					c.Mute()
+				case what == 5 && c.Alive():
+					breaks++
+					c.Shut(1001)
+				}
+			}
+			calm.Store(true)
+			time.Sleep(3 * time.Minute)
+			var before int
+			f.see(func() {
+				before = f.got
+				if f.gaps > breaks {
+					t.Errorf("seed %d: %d gaps of %d breaks", seed, f.gaps, breaks)
+				}
+				if len(f.pending) != 1 {
+					t.Errorf("seed %d: %d connections are open in the end", seed, len(f.pending))
+				}
+			})
+			time.Sleep(10 * time.Second)
+			f.see(func() {
+				if n := f.got - before; n < 19 || n > 21 {
+					t.Errorf("seed %d: %d numbers in the last 10 s, want 20", seed, n)
+				}
+			})
+			s.Close()
+			stop()
+		})
+	}
+}
