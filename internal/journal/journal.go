@@ -54,6 +54,11 @@ const (
 	Changed    = "exchange changed"  // INFO: a weight or a limit
 	Connected  = "connected"         // INFO
 	Replacing  = "replacing"         // INFO: a new connection is opened next to a good one
+	Load       = "load"              // INFO: a burst has begun or ended, or the machine is short of something
+	Moved      = "moved"             // INFO: a stream is on another connection now
+	NotMoved   = "move failed"       // WARN: it is not, and stays where it was
+	Overdue    = "action overdue"    // WARN: somebody has not told the conductor that it is done
+	Resent     = "subscribed again"  // WARN: the exchange had lost a subscription
 	Request    = "request"           // DEBUG: every request
 )
 
