@@ -1,0 +1,210 @@
+// Copyright 2026 Vasiliy Vdovin
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package wire
+
+import (
+	"encoding/json/v2"
+	"fmt"
+
+	"github.com/pequin/exmd/internal/binance/internal/pool"
+	"github.com/pequin/exmd/internal/stamp"
+)
+
+// Error is a refusal of the exchange.
+type Error struct {
+	Status int    // of HTTP and WS-API; 0 on a stream connection, which has none
+	Code   int    // -1121
+	Msg    string // "Invalid symbol."; empty if the reply is not from the API but, say, a page of a proxy
+}
+
+func (e *Error) Error() string {
+	switch {
+	case e.Msg == "" && e.Code == 0:
+		return fmt.Sprintf("binance: status %d", e.Status)
+	case e.Status == 0:
+		return fmt.Sprintf("binance: %s (code %d)", e.Msg, e.Code)
+	default:
+		return fmt.Sprintf("binance: %s (code %d, status %d)", e.Msg, e.Code, e.Status)
+	}
+}
+
+// ParseError reads the body of a REST reply with a status other than 2xx.
+func ParseError(status int, body []byte) *Error {
+	var r Reader
+	r.Reset(body)
+	e, _ := r.error()
+	if r.End() != nil {
+		e = &Error{}
+	}
+	e.Status = status
+	return e
+}
+
+var (
+	errorFields = Need("code", "msg").May("data")
+	retryFields = new(Fields).May("retryAfter")
+)
+
+// error reads {"code":…,"msg":…}. until is the moment to wait for before the
+// next request, if the error tells.
+func (r *Reader) error() (e *Error, until stamp.Time) {
+	e = &Error{}
+	for name := range r.Object(errorFields) {
+		switch name {
+		case "code":
+			e.Code = int(r.Int())
+		case "msg":
+			e.Msg = string(r.Text())
+		case "data": // depends on the code
+			if r.dec.PeekKind() != '{' {
+				continue
+			}
+			for range r.Object(retryFields) {
+				until = r.Milli()
+			}
+		}
+	}
+	return e, until
+}
+
+// Message is what comes on a connection of streams: an event, or the answer to
+// a request such as SUBSCRIBE.
+type Message struct {
+	Stream []byte // "btcusdt@trade"; empty on a connection of one stream, /ws/<stream>
+	Data   []byte // the event, for the Reader of its package; nil in an answer
+
+	Answer bool
+	ID     int64  // of the request; 0 if the exchange could not read it
+	Result []byte // null for SUBSCRIBE
+	Err    *Error
+}
+
+var messageFields = new(Fields).May("stream", "data", "result", "id", "error", "code", "msg")
+
+// Message reads the envelope of msg. The parts of the result are parts of msg.
+// The Reader is free for the event after that.
+func (r *Reader) Message(msg []byte) (Message, error) {
+	if len(msg) > 0 && msg[0] == '[' { // an event of /ws/!miniTicker@arr
+		return Message{Data: msg}, nil
+	}
+	var m Message
+	r.Reset(msg)
+	for name := range r.Object(messageFields) {
+		switch name {
+		case "stream":
+			m.Stream = r.Text()
+		case "data":
+			m.Data = r.Raw()
+		case "result":
+			m.Answer, m.Result = true, r.Raw()
+		case "id":
+			m.ID = r.id()
+		case "error":
+			m.Answer = true
+			m.Err, _ = r.error()
+
+		// The documentation of Spot shows errors without the "error" around.
+		case "code":
+			m.Answer = true
+			m.refuse().Code = int(r.Int())
+		case "msg":
+			m.Answer = true
+			m.refuse().Msg = string(r.Text())
+		}
+	}
+	switch {
+	case m.Answer:
+	case m.Data == nil && m.Stream == nil:
+		m.Data = msg
+	case m.Data == nil:
+		r.failAt("/data", errMissing)
+	}
+	if err := r.End(); err != nil {
+		return Message{}, err
+	}
+	return m, nil
+}
+
+func (m *Message) refuse() *Error {
+	if m.Err == nil {
+		m.Err = &Error{}
+	}
+	return m.Err
+}
+
+// id reads the id of a request: ours are numbers from 1 on. It is null if the
+// exchange could not read the request.
+func (r *Reader) id() int64 {
+	if r.Null() {
+		return 0
+	}
+	return r.Int()
+}
+
+// Reply is what comes on a connection to WS-API.
+type Reply struct {
+	ID     int64 // of the request; 0 if the exchange could not read it
+	Result []byte
+	Err    *Error
+
+	Pool   pool.Reply    // for Ticket.Done
+	Limits []pool.Window // the limits, if the reply tells
+
+	Event []byte // not a reply but an event of the connection, such as serverShutdown
+}
+
+var replyFields = new(Fields).May("id", "status", "result", "error", "rateLimits", "event")
+
+// Reply reads the envelope of msg. The parts of the result are parts of msg.
+//
+// Even with an error Reply.Pool has what could be read: the pool must hear of
+// 429 and 418 whatever happens to the rest.
+func (r *Reader) Reply(msg []byte) (Reply, error) {
+	var p Reply
+	r.Reset(msg)
+	for name := range r.Object(replyFields) {
+		switch name {
+		case "id":
+			p.ID = r.id()
+		case "status":
+			p.Pool.Status = int(r.Int())
+		case "result":
+			p.Result = r.Raw()
+		case "error":
+			p.Err, p.Pool.RetryAt = r.error()
+		case "rateLimits":
+			p.Limits, p.Pool.Used = r.RateLimits()
+		case "event":
+			p.Event = r.Raw()
+		}
+	}
+	if p.Err != nil {
+		p.Err.Status = p.Pool.Status
+	}
+	if p.Pool.Status == 0 && p.Event == nil {
+		r.failAt("/status", errMissing)
+	}
+	return p, r.End()
+}
+
+// Request makes a message for the exchange: SUBSCRIBE with a list of streams,
+// or a method of WS-API with its parameters. id is from 1 on.
+func Request(id int64, method string, params any) ([]byte, error) {
+	return json.Marshal(struct {
+		ID     int64  `json:"id"`
+		Method string `json:"method"`
+		Params any    `json:"params,omitzero"`
+	}{id, method, params})
+}

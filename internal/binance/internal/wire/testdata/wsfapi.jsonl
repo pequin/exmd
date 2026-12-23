@@ -1,0 +1,7 @@
+{"id":1,"status":200,"result":{"serverTime":1798027811142},"rateLimits":[{"rateLimitType":"REQUEST_WEIGHT","interval":"MINUTE","intervalNum":1,"limit":2400,"count":6}]}
+{"id":2,"status":200,"result":{"lastUpdateId":12526582543608,"E":1798027811833,"T":1798027811829,"bids":[["47247.40","2.558"],["47247.30","0.012"]],"asks":[["47247.50","3.221"],["47247.60","0.013"]]},"rateLimits":[{"rateLimitType":"REQUEST_WEIGHT","interval":"MINUTE","intervalNum":1,"limit":2400,"count":8}]}
+{"id":3,"status":200,"result":{"symbol":"BTCUSDT","price":"47250.60","time":1798027812498},"rateLimits":[{"rateLimitType":"REQUEST_WEIGHT","interval":"MINUTE","intervalNum":1,"limit":2400,"count":1}]}
+{"id":4,"status":200,"result":{"symbol":"BTCUSDT","bidPrice":"47250.70","bidQty":"9.465","askPrice":"47250.80","askQty":"2.260","time":1798027812678,"lastUpdateId":12526582707302},"rateLimits":[{"rateLimitType":"REQUEST_WEIGHT","interval":"MINUTE","intervalNum":1,"limit":2400,"count":3}]}
+{"id":5,"status":400,"error":{"code":-1121,"msg":"Invalid symbol."},"rateLimits":[{"rateLimitType":"REQUEST_WEIGHT","interval":"MINUTE","intervalNum":1,"limit":2400,"count":9}]}
+{"id":6,"status":404,"error":{"code":-5000,"msg":"Method /fapi/v1/nope is invalid"}}
+{"id":null,"status":400,"error":{"code":-1000,"msg":"Invalid JSON request."}}
