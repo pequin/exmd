@@ -17,6 +17,7 @@ package journal
 import (
 	"bytes"
 	"encoding/json"
+	"log"
 	"log/slog"
 	"strings"
 	"sync"
@@ -115,6 +116,54 @@ func TestApart(t *testing.T) {
 			c.do()
 			if r := o.take(t); len(r) != c.want {
 				t.Errorf("%s: %d records, want %d: %v", c.name, len(r), c.want, r)
+			}
+		}
+	})
+}
+
+// TestUTC: a machine in another time zone writes UTC, also if the program has
+// set no logger, and in a record that comes later than its event.
+func TestUTC(t *testing.T) {
+	zone := time.Local
+	defer func() { time.Local = zone }()
+	time.Local = time.FixedZone("east", 5*60*60)
+	utc := func(name, text string) {
+		t.Helper()
+		at, err := time.Parse(time.RFC3339, text)
+		if err != nil || !strings.HasSuffix(text, "Z") {
+			t.Errorf("%s: %q is not in UTC", name, text)
+		}
+		if d := time.Since(at); d < 0 || d > time.Hour {
+			t.Errorf("%s: %q is another moment", name, text)
+		}
+	}
+
+	var o output
+	old, flags := log.Writer(), log.Flags()
+	defer func() { log.SetOutput(old); log.SetFlags(flags) }()
+	log.SetOutput(&o)
+	New(nil).Info(Connected)
+	line := o.b.String()
+	o.b.Reset()
+	text, _ := strings.CutPrefix(line, "time=")
+	text, _, _ = strings.Cut(text, " ")
+	utc("no logger: "+line, text)
+
+	synctest.Test(t, func(t *testing.T) {
+		var o output
+		l := logger(&o, slog.LevelInfo)
+		l.Info(Connected)
+		l.Warn(Lost)
+		l.Warn(Lost)
+		time.Sleep(2 * time.Minute)
+		synctest.Wait()
+		r := o.take(t)
+		if len(r) != 3 {
+			t.Fatalf("records: %v", r)
+		}
+		for _, r := range r {
+			if s, _ := r["time"].(string); !strings.HasSuffix(s, "Z") {
+				t.Errorf("%v: not in UTC", r)
 			}
 		}
 	})

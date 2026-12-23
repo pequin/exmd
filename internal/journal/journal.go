@@ -23,14 +23,17 @@
 //     for them, so they do not change without need.
 //   - The logger comes from above, with the venue and the host in it already.
 //     There is no global one.
-//   - The time of a record is the local one, which may be wrong. The time of
-//     the exchange, if known, is the attribute Server.
+//   - All times are in UTC, whatever the time zone of the machine is. The time
+//     of a record is by the clock of the machine, which may be wrong. The time
+//     of the exchange, if known, is the attribute Server.
 //   - What a record holds must not change afterwards: copy a message that is
 //     valid only during a callback.
 package journal
 
 import (
 	"context"
+	"fmt"
+	"log"
 	"log/slog"
 	"slices"
 	"strings"
@@ -93,6 +96,10 @@ const interval = time.Minute
 
 // New prepares the logger of a user for the module; nil is slog.Default.
 //
+// If the program has not set slog.Default, records go where package log writes,
+// as text: the handler that slog starts with takes the time from package log,
+// in the time zone of the machine.
+//
 // A warning or an error that comes again and again is written at once and then
 // once a minute, with the number of those left out: a stream whose format has
 // changed would write thousands a second. Bans and status 429 are always
@@ -104,7 +111,11 @@ func New(user *slog.Logger) *slog.Logger {
 	if _, ok := user.Handler().(*handler); ok {
 		return user
 	}
-	return slog.New(&handler{next: user.Handler(), repeats: &repeats{seen: map[string]*repeat{}}})
+	next := user.Handler()
+	if fmt.Sprintf("%T", next) == "*slog.defaultHandler" { // the type has no other name outside slog
+		next = slog.NewTextHandler(log.Writer(), nil)
+	}
+	return slog.New(&handler{next: next, repeats: &repeats{seen: map[string]*repeat{}}})
 }
 
 type handler struct {
@@ -137,6 +148,7 @@ func (h *handler) WithGroup(name string) slog.Handler {
 }
 
 func (h *handler) Handle(ctx context.Context, r slog.Record) error {
+	r.Time = r.Time.UTC()
 	if r.Level < slog.LevelWarn || r.Message == Banned || r.Message == TooMany {
 		return h.next.Handle(ctx, r)
 	}
