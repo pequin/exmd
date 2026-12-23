@@ -1339,6 +1339,7 @@ func TestTightAlone(t *testing.T) {
 		time.Sleep(5 * time.Minute)
 		shut.Store(true)
 		x.alive()[0].Break()
+		synctest.Wait() // at the same moment, the feed might not know yet that the other copy is gone
 		defer debug.SetMemoryLimit(debug.SetMemoryLimit(1 << 20))
 		time.Sleep(10 * time.Second)
 		if n := len(x.with("a@test")); n != 1 {
