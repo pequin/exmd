@@ -57,10 +57,11 @@ func New() *Clock {
 //
 // A reply without a time (server is 0) is ignored. A reply that contradicts
 // the bounds, because the machine slept or the exchange moved its clock,
-// replaces them.
-func (c *Clock) Observe(sent, received time.Time, server stamp.Time, unit time.Duration) {
+// replaces them. Observe reports whether it did: either this reply is wrong or
+// what was believed before.
+func (c *Clock) Observe(sent, received time.Time, server stamp.Time, unit time.Duration) (contradicts bool) {
 	if server.IsZero() || received.Before(sent) {
-		return
+		return false
 	}
 	at := received.Sub(c.origin)
 	low := time.Duration(server) - at
@@ -77,9 +78,12 @@ func (c *Clock) Observe(sent, received time.Time, server stamp.Time, unit time.D
 		oldLow, oldHigh := c.bounds(at)
 		if low <= oldHigh && high >= oldLow {
 			low, high = max(low, oldLow), min(high, oldHigh)
+		} else {
+			contradicts = true
 		}
 	}
 	c.observed, c.at, c.low, c.high = true, at, low, high
+	return contradicts
 }
 
 // Now returns the bounds of the current time of the exchange: it is not before

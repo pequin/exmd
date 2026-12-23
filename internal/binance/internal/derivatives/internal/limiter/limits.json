@@ -1,7 +1,7 @@
 {
   "pools": {
-    "request": {"usage": "reply", "windows": [{"kind": "weight", "every": "1m", "limit": 2400}]},
-    "options": {"usage": "reply", "windows": [{"kind": "weight", "every": "1m", "limit": 400}]},
+    "request": {"usage": "reply", "parallel": 10, "windows": [{"kind": "weight", "every": "1m", "limit": 2400}]},
+    "options": {"usage": "reply", "parallel": 10, "windows": [{"kind": "weight", "every": "1m", "limit": 400}]},
     "query": {"usage": "reply", "windows": [{"kind": "weight", "every": "1m", "limit": 2400}]},
     "ticker": {"usage": "none", "fixed": true, "windows": [{"kind": "weight", "every": "1m", "limit": 2400, "sliding": true}]},
     "query_ticker": {"usage": "none", "fixed": true, "windows": [{"kind": "weight", "every": "1m", "limit": 2400, "sliding": true}]},

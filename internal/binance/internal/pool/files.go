@@ -43,7 +43,7 @@ type limits struct {
 type poolLimits struct {
 	Usage    string       `json:"usage"`             // who counts what is used
 	Fixed    bool         `json:"fixed,omitzero"`    // open from the start: the exchange does not tell these limits, or not always
-	Parallel int          `json:"parallel,omitzero"` // how many may be on their way at a time; 0: one. Only if usage is none
+	Parallel int          `json:"parallel,omitzero"` // how many may be on their way at a time; 0: one
 	Windows  []fileWindow `json:"windows"`
 }
 
@@ -148,7 +148,8 @@ func decodeLimits(data []byte) (limits, error) {
 		if p.Usage != usageReply && p.Usage != usageNone {
 			return limits{}, fmt.Errorf("%s: usage %q", name, p.Usage)
 		}
-		if p.Parallel < 0 || p.Parallel > 1 && !(p.Fixed && p.Usage == usageNone) {
+		// Either the exchange tells the limits and the use of them, or neither.
+		if p.Parallel < 0 || p.Parallel > 1 && p.Fixed != (p.Usage == usageNone) {
 			return limits{}, fmt.Errorf("%s: parallel %d", name, p.Parallel)
 		}
 		if len(p.Windows) == 0 {

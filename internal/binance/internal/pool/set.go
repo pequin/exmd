@@ -119,13 +119,15 @@ type Ticket struct {
 }
 
 // Acquire waits for the right to make the call. The request must go out right
-// after it: until Done or Lost nobody else uses the pools of the call.
+// after it: until Done or Lost it takes one of the places in the pools of the
+// call, and in most pools there is only one.
 //
 // Errors: ErrExhausted, ErrBanned, ErrClosed, ErrTooHeavy, the error of ctx, or
 // an error of a call that is not in the weights file.
 func (s *Set) Acquire(ctx context.Context, call Call) (*Ticket, error) {
 	s.mu.Lock()
 	charges, service, err := s.weights.charges(call)
+	alone := err == nil && s.weights.due(call, time.Now())
 	s.mu.Unlock()
 	if err != nil {
 		return nil, err
@@ -134,7 +136,7 @@ func (s *Set) Acquire(ctx context.Context, call Call) (*Ticket, error) {
 	// charges are in the order of the names of the pools, the same for every
 	// call, so two calls never wait for each other.
 	for _, c := range charges {
-		h, err := s.pools[c.Pool].acquire(ctx, Cost{c.Weight, c.Raw, c.Connections}, service)
+		h, err := s.pools[c.Pool].acquire(ctx, Cost{c.Weight, c.Raw, c.Connections}, service, alone && s.pools[c.Pool].trusted)
 		if err != nil {
 			for _, h := range t.holds {
 				h.refund()
@@ -147,6 +149,18 @@ func (s *Set) Acquire(ctx context.Context, call Call) (*Ticket, error) {
 	return t, nil
 }
 
+// Parallel tells which pool a request draws from and how many the pool lets be
+// on their way at a time; "" and 1 if the call is not known.
+func (s *Set) Parallel(call Call) (name string, n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	r := s.weights[call.Host][call.Name]
+	if r == nil || s.pools[r.Pool] == nil {
+		return "", 1
+	}
+	return r.Pool, s.pools[r.Pool].parallel
+}
+
 // Dial waits for the right to open a connection to a host. End the ticket with
 // Done when the handshake has succeeded or has been refused.
 func (s *Set) Dial(ctx context.Context, host string) (*Ticket, error) {
@@ -157,6 +171,9 @@ func (s *Set) Dial(ctx context.Context, host string) (*Ticket, error) {
 // done after Acquire, such as to connect. The clock is the better for it.
 func (t *Ticket) Sending() {
 	t.sent = time.Now()
+	for _, h := range t.holds {
+		h.sent = t.sent
+	}
 }
 
 // Done ends the request with the reply of the exchange, an error reply too.
@@ -166,7 +183,7 @@ func (t *Ticket) Done(r Reply) {
 		for _, h := range t.holds {
 			// First of all: the end of a ban may be told by this clock, and
 			// this may be the first reply there is.
-			h.pool.clock.Observe(t.sent, now, r.Server, r.Unit)
+			h.contradicts = h.pool.clock.Observe(t.sent, now, r.Server, r.Unit)
 		}
 		var ban time.Duration
 		if r.Status == statusBanned {
@@ -348,7 +365,7 @@ func diff(pool string, old, now []Window) (changes []change) {
 // measured takes the weight that the exchange has charged for a call.
 func (s *Set) measured(call Call, weight int) {
 	s.mu.Lock()
-	old, now := s.weights.measured(call, weight)
+	old, now := s.weights.measured(call, weight, time.Now())
 	s.mu.Unlock()
 	if old != now {
 		s.save(weightsFile, []change{{weightsFile, call.String(), old, now}})

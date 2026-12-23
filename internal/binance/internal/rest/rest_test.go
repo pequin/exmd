@@ -24,6 +24,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -120,6 +121,14 @@ func bubble(t *testing.T, f func(t *testing.T)) {
 }
 
 func start(t *testing.T, e *exchange) (*Client, *logs) {
+	t.Helper()
+	return startWith(t, e, limits)
+}
+
+// several lets the pool of requests have ten on their way.
+var several = strings.Replace(limits, `"request": {"usage": "reply",`, `"request": {"usage": "reply", "parallel": 10,`, 1)
+
+func startWith(t *testing.T, e *exchange, limits string) (*Client, *logs) {
 	t.Helper()
 	l := &logs{}
 	log := slog.New(slog.NewTextHandler(l, &slog.HandlerOptions{Level: slog.LevelDebug}))
@@ -275,7 +284,7 @@ func TestSpare(t *testing.T) {
 			}
 			r.Release()
 		}
-		if c.mu.Lock(); len(c.all) != connections || len(c.idle) != connections || e.Conns() != 21 {
+		if c.mu.Lock(); len(c.all) != 2 || len(c.idle) != 2 || e.Conns() != 21 { // of two pools
 			t.Errorf("%d connections are kept, %d idle, of %d", len(c.all), len(c.idle), e.Conns())
 		}
 		c.mu.Unlock()
@@ -361,8 +370,50 @@ func TestParallel(t *testing.T) {
 			}
 		}
 		wg.Wait()
-		if took := time.Since(begin); took > 12*time.Second || e.Conns() > connections {
-			t.Errorf("12 requests took %v over %d connections", took, e.Conns())
+		if took := time.Since(begin); took > 3*time.Second || e.Conns() > 12 {
+			t.Errorf("12 requests of 4 pools took %v over %d connections", took, e.Conns())
+		}
+	})
+}
+
+// TestSeveral: ten requests of one pool take the time of one, over as many
+// connections, and those that wait for the limit of their pool do not hold up
+// another pool.
+func TestSeveral(t *testing.T) {
+	bubble(t, func(t *testing.T) {
+		e := &exchange{answer: func(int, int, string) fake.Answer { return fake.Answer{Status: 200, Delay: time.Second} }}
+		c, _ := startWith(t, e, several)
+		defer c.Close()
+		open(t, c)
+		get := func(req Request) {
+			t.Helper()
+			if r, err := c.Get(t.Context(), req); err != nil {
+				t.Error(err)
+			} else {
+				r.Release()
+			}
+		}
+		time.Sleep(time.Until(time.Now().Truncate(time.Minute).Add(61 * time.Second)))
+		for range 2 { // the weight is measured
+			get(depth)
+		}
+		time.Sleep(time.Until(time.Now().Truncate(time.Minute).Add(61 * time.Second)))
+		begin := time.Now()
+		var wg sync.WaitGroup
+		for range 25 { // there is room for 10
+			wg.Go(func() { get(depth) })
+		}
+		time.Sleep(1500 * time.Millisecond)
+		if e.requests() != 13 {
+			t.Errorf("%d requests, want 13", e.requests())
+		}
+		get(Request{Name: "rate", Path: "/rate"})
+		if took := time.Since(begin); took > 3*time.Second {
+			t.Errorf("another pool waited %v", took)
+		}
+		wg.Wait()
+		if took := time.Since(begin); took < 2*time.Minute || took > 150*time.Second || e.Conns() > 13 {
+			t.Errorf("25 requests took %v over %d connections", took, e.Conns())
 		}
 	})
 }
@@ -439,16 +490,17 @@ func TestStops(t *testing.T) {
 		if _, err := c.Get(ctx, depth); err != context.DeadlineExceeded || time.Since(begin) != time.Second {
 			t.Errorf("a deadline: %v after %v", err, time.Since(begin))
 		}
-		for range connections { // all places are taken
-			c.slot <- struct{}{}
+		place := c.place(depth)
+		for range cap(place) { // all places are taken
+			place <- struct{}{}
 		}
 		ctx, cancel = context.WithTimeout(t.Context(), time.Second)
 		defer cancel()
 		if _, err := c.Get(ctx, depth); err != context.DeadlineExceeded {
 			t.Errorf("no place: %v", err)
 		}
-		for range connections {
-			<-c.slot
+		for range cap(place) {
+			<-place
 		}
 		time.Sleep(time.Minute)
 	})
@@ -505,11 +557,17 @@ func TestChaos(t *testing.T) {
 				}
 				return a
 			}
-			c, _ := start(t, e)
+			// By turns one request of the main pool at a time and ten.
+			text, workers, most := limits, []string{"depth", "depth", "rate", "stats", "ticker", "extra"}, 5
+			if seed%2 == 1 {
+				text, most = several, 14
+				workers = append(workers, slices.Repeat([]string{"depth"}, 14)...)
+			}
+			c, _ := startWith(t, e, text)
 			open(t, c)
 			var good, bad atomic.Int32
 			var wg sync.WaitGroup
-			for i, name := range []string{"depth", "depth", "rate", "stats", "ticker", "extra"} {
+			for i, name := range workers {
 				r := rand.New(rand.NewPCG(seed, 100+uint64(i)))
 				wg.Go(func() {
 					for range 40 {
@@ -548,7 +606,7 @@ func TestChaos(t *testing.T) {
 				}
 			}
 			c.mu.Lock()
-			if len(c.all) > connections || len(c.idle) != len(c.all) {
+			if len(c.all) > most || len(c.idle) != len(c.all) {
 				t.Errorf("seed %d: %d connections, %d idle", seed, len(c.all), len(c.idle))
 			}
 			c.mu.Unlock()

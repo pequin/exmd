@@ -19,6 +19,7 @@ import (
 	"encoding/json/v2"
 	"fmt"
 	"slices"
+	"time"
 )
 
 // weights is the weights file: the record of every call by host and name.
@@ -38,7 +39,21 @@ type record struct {
 	Service bool     `json:"service,omitzero"` // goes through a closed pool
 
 	trials map[int]*trial // by the place of the weight in the record
+	checks map[int]*check // likewise
 }
+
+// check is when a weight is to be measured. That works only for a request that
+// goes alone, and in a pool that lets several go at a time it holds up the
+// others. So a weight is measured once an hour.
+type check struct {
+	next  time.Time
+	tries int
+}
+
+const (
+	checkEvery = time.Hour
+	checkTries = 5 // some replies do not tell what is used
+)
 
 type charge struct {
 	Pool        string `json:"pool"`
@@ -81,7 +96,7 @@ func decodeWeights(data []byte, l limits) (weights, error) {
 
 // prepare checks a record and puts it in order.
 func (r *record) prepare(l limits) error {
-	r.trials = map[int]*trial{}
+	r.trials, r.checks = map[int]*trial{}, map[int]*check{}
 	if len(r.Charges) > 0 {
 		if r.Pool != "" || r.Weight != nil || r.Tiers != nil || r.Each != nil || r.All != nil {
 			return fmt.Errorf("charges with anything else")
@@ -147,6 +162,31 @@ func (w weights) charges(call Call) (charges []charge, service bool, err error) 
 	return []charge{{Pool: r.Pool, Weight: weight, Raw: 1}}, r.Service, nil
 }
 
+// due reports whether the call should go alone, so that its weight can be
+// measured.
+func (w weights) due(call Call, now time.Time) bool {
+	r := w[call.Host][call.Name]
+	if len(r.Charges) > 0 {
+		return false
+	}
+	_, place, ok := r.weight(call.Size)
+	if !ok || place == placeNone {
+		return false
+	}
+	c := r.checks[place]
+	if c == nil {
+		c = &check{}
+		r.checks[place] = c
+	}
+	if now.Before(c.next) {
+		return false
+	}
+	if c.tries++; c.tries >= checkTries {
+		*c = check{next: now.Add(checkEvery)}
+	}
+	return true
+}
+
 // weight returns the weight for the size and its place in the record.
 func (r *record) weight(size int) (weight, place int, ok bool) {
 	switch {
@@ -188,7 +228,7 @@ func (r *record) scale(place, size, n int) int {
 // Requests of other processes can only add to the measured weight. So a lower
 // weight than in the file is a fact, and the second equal one is enough, while
 // a higher one may be somebody else's: the lowest of three in a row is taken.
-func (w weights) measured(call Call, weight int) (old, now int) {
+func (w weights) measured(call Call, weight int, now time.Time) (before, after int) {
 	r := w[call.Host][call.Name]
 	if r == nil || len(r.Charges) > 0 {
 		return 0, 0
@@ -204,7 +244,8 @@ func (w weights) measured(call Call, weight int) (old, now int) {
 		weight /= call.Size
 	}
 	p := r.at(place)
-	old = *p
+	old := *p
+	r.checks[place] = &check{next: now.Add(checkEvery)}
 	if weight == old {
 		delete(r.trials, place)
 		return old, old
@@ -222,6 +263,7 @@ func (w weights) measured(call Call, weight int) (old, now int) {
 	case weight > old && n >= 3:
 		*p = slices.Min(t.seen[n-3:])
 	default:
+		r.checks[place] = &check{} // look again at once
 		return old, old
 	}
 	delete(r.trials, place)

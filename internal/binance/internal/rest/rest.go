@@ -33,9 +33,10 @@ import (
 )
 
 const (
-	// connections is how many a host may have. As many pools at most work with
-	// one host at the same time, and each lets one request through.
-	connections = 4
+	// spare is how many requests of one pool may have a connection and wait for
+	// the pool, besides those that the pool lets be on their way at a time. So
+	// the pool knows of them, and turns away those that wait in vain.
+	spare = 2
 
 	// attempts is how many times a request is sent: once, and once more.
 	attempts = 2
@@ -70,14 +71,20 @@ type Config struct {
 // uses them again; the exchange closes those that are idle for some minutes. It
 // is safe for concurrent use.
 type Client struct {
-	cfg  Config
-	log  *slog.Logger
-	slot chan struct{} // a place for each request on its way
+	cfg Config
+	log *slog.Logger
 
 	mu     sync.Mutex
+	places map[string]*places // by pool, so that those who wait for one do not hold up the others
 	closed bool
 	all    []*rscl.Client
 	idle   []*rscl.Client // the last used at the end
+}
+
+// places is for the requests of one pool that have a connection.
+type places struct {
+	taken    chan struct{}
+	parallel int
 }
 
 // Request is a GET.
@@ -93,7 +100,7 @@ type Request struct {
 func New(cfg Config) *Client {
 	return &Client{
 		cfg: cfg, log: journal.New(cfg.Log).With(journal.Host, cfg.Host),
-		slot: make(chan struct{}, connections),
+		places: map[string]*places{},
 	}
 }
 
@@ -121,9 +128,10 @@ func (c *Client) Close() {
 //   - rscl.ErrInvalidRequest: a mistake in Path or Query;
 //   - ErrClosed, and the error of ctx.
 func (c *Client) Get(ctx context.Context, req Request) (*rscl.Response, error) {
+	place := c.place(req)
 	select {
-	case c.slot <- struct{}{}:
-		defer func() { <-c.slot }()
+	case place <- struct{}{}:
+		defer func() { <-place }()
 	case <-ctx.Done():
 		return nil, ctx.Err()
 	}
@@ -142,6 +150,19 @@ func (c *Client) Get(ctx context.Context, req Request) (*rscl.Response, error) {
 		failed = err
 	}
 	return nil, failed
+}
+
+// place returns where a request waits for its turn to take a connection.
+func (c *Client) place(req Request) chan struct{} {
+	name, parallel := c.cfg.Set.Parallel(pool.Call{Host: c.cfg.Host, Name: req.Name, Size: req.Size})
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	p := c.places[name]
+	if p == nil {
+		p = &places{make(chan struct{}, parallel+spare), parallel}
+		c.places[name] = p
+	}
+	return p.taken
 }
 
 // again reports whether another connection may help.
@@ -311,7 +332,11 @@ func (c *Client) put(conn *rscl.Client) {
 		return
 	}
 	c.idle = append(c.idle, conn)
-	if len(c.idle) > connections { // second attempts open more than are needed
+	needed := 0
+	for _, p := range c.places {
+		needed += p.parallel
+	}
+	if len(c.idle) > needed { // second attempts open more than are needed
 		oldest := c.idle[0]
 		c.idle = slices.Delete(c.idle, 0, 1)
 		c.all = slices.DeleteFunc(c.all, func(x *rscl.Client) bool { return x == oldest })

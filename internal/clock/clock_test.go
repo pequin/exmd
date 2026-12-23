@@ -105,6 +105,28 @@ func TestNarrowing(t *testing.T) {
 	})
 }
 
+// TestContradiction: Observe tells when a reply does not agree with those
+// before it, and believes the last one.
+func TestContradiction(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		x, c := &exchange{start: time.Now(), offset: time.Hour}, New()
+		for i, c1 := range []struct {
+			jump time.Duration
+			want bool
+		}{{0, false}, {0, false}, {time.Minute, true}, {0, false}, {-time.Hour, true}, {0, false}, {5 * time.Millisecond, false}} {
+			x.offset += c1.jump
+			sent := time.Now()
+			time.Sleep(10 * time.Millisecond)
+			server := x.now()
+			time.Sleep(10 * time.Millisecond)
+			if got := c.Observe(sent, time.Now(), server, time.Millisecond); got != c1.want {
+				t.Errorf("reply %d: contradicts %v", i, got)
+			}
+			check(t, c, x)
+		}
+	})
+}
+
 func TestUntil(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		x, c := &exchange{start: time.Now(), offset: time.Hour, rate: -400e-6}, New()

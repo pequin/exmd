@@ -1,6 +1,6 @@
 {
   "pools": {
-    "request": {"usage": "reply", "windows": [{"kind": "weight", "every": "1m", "limit": 6000}, {"kind": "raw", "every": "5m", "limit": 300000}]},
+    "request": {"usage": "reply", "parallel": 10, "windows": [{"kind": "weight", "every": "1m", "limit": 6000}, {"kind": "raw", "every": "5m", "limit": 300000}]},
     "handshake": {"usage": "none", "fixed": true, "parallel": 8, "windows": [{"kind": "connections", "every": "5m", "limit": 300, "sliding": true}]}
   },
   "hosts": {

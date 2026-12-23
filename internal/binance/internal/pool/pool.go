@@ -47,7 +47,7 @@ var (
 // request is refused at once: a ban lasts up to three days, and a request sent
 // during it makes it longer.
 type BanError struct {
-	Until time.Time // of the monotonic clock of the process
+	Until time.Time // of the monotonic clock of the process; to show it, take Until.UTC()
 }
 
 func (e *BanError) Error() string {
@@ -102,14 +102,15 @@ type pool struct {
 	reserve  float64
 	trusted  bool          // replies tell what is used
 	parallel int           // how many requests may be on their way at a time
-	wake     chan struct{} // the holder must look again: the limits changed or a ban came
+	wake     chan struct{} // the holder must look again: the limits changed, a ban came, or a request has ended
 
 	mu      sync.Mutex
 	open    bool
 	windows []*window
 	busy    bool // a request holds the pool: until it is charged, and the last of parallel until the end of one of them
 	away    int  // requests on their way
-	full    bool // there are parallel of them
+	left    int  // how many have ever left
+	full    bool // no more may leave until one of them ends
 	queue   []*waiter
 	paused  time.Time // after 429
 	banned  time.Time // after 418
@@ -139,46 +140,77 @@ type hold struct {
 	pool     *pool
 	cost     Cost
 	earliest stamp.Time // the time of the exchange when the request left was not before it
+	sent     time.Time
+	number   int  // of the requests of the pool
+	alone    bool // no other was on its way when it left
+
+	contradicts bool // the time in the reply contradicts what the clock believed
 }
 
+// patience is how long a request that wants to go alone waits for the others
+// to end.
+const patience = 2 * time.Second
+
 // acquire takes the pool, waits until cost fits and charges it. service lets
-// the request through while the pool is closed.
-func (p *pool) acquire(ctx context.Context, cost Cost, service bool) (*hold, error) {
+// the request through while the pool is closed. alone asks that no other
+// request be on its way together with this one; that is not certain.
+func (p *pool) acquire(ctx context.Context, cost Cost, service, alone bool) (*hold, error) {
 	if err := p.enter(ctx); err != nil {
 		return nil, err
 	}
+	patient := time.Now().Add(patience)
 	for {
-		wait, err := p.charge(cost, service)
+		if wait := time.Until(patient); alone && wait > 0 && p.others() {
+			if err := p.sleep(ctx, wait); err != nil {
+				p.leave()
+				return nil, err
+			}
+			continue
+		}
+		wait, certain, err := p.charge(cost, service)
 		if err != nil {
 			p.leave()
 			return nil, err
 		}
 		if wait == 0 {
-			earliest, _, _ := p.clock.Now()
-			p.depart()
-			return &hold{p, cost, earliest}, nil
+			return p.depart(cost, alone), nil
 		}
-		until := time.Now().Add(wait)
-		if deadline, ok := ctx.Deadline(); ok && deadline.Before(until) {
+		if certain {
+			until := time.Now().Add(wait)
+			if deadline, ok := ctx.Deadline(); ok && deadline.Before(until) {
+				p.leave()
+				return nil, ErrExhausted
+			}
+			p.mu.Lock()
+			p.blocked = until
+			p.mu.Unlock()
+			p.dismiss(ErrExhausted, func(w *waiter) bool { return !w.deadline.IsZero() && w.deadline.Before(until) })
+		}
+		if err := p.sleep(ctx, wait); err != nil {
 			p.leave()
-			return nil, ErrExhausted
+			return nil, err
 		}
-		p.mu.Lock()
-		p.blocked = until
-		p.mu.Unlock()
-		p.dismiss(ErrExhausted, func(w *waiter) bool { return !w.deadline.IsZero() && w.deadline.Before(until) })
-
-		timer := time.NewTimer(wait)
-		select {
-		case <-timer.C:
-		case <-p.wake:
-		case <-ctx.Done():
-			timer.Stop()
-			p.leave()
-			return nil, ctx.Err()
-		}
-		timer.Stop()
 	}
+}
+
+// sleep waits until it is time for the holder of the pool to look again.
+func (p *pool) sleep(ctx context.Context, wait time.Duration) error {
+	timer := time.NewTimer(wait)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-p.wake:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	return nil
+}
+
+// others reports whether requests are on their way.
+func (p *pool) others() bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.away > 0
 }
 
 // enter waits in the queue for the pool to be free.
@@ -221,16 +253,23 @@ func (p *pool) enter(ctx context.Context) error {
 	return ctx.Err()
 }
 
-// depart lets the next request in, if one more may be on its way.
-func (p *pool) depart() {
+// depart sends a request off, and lets the next one in if it may go together
+// with this one.
+func (p *pool) depart(cost Cost, alone bool) *hold {
+	h := &hold{pool: p, cost: cost, sent: time.Now()}
+	h.earliest, _, _ = p.clock.Now()
 	p.mu.Lock()
+	h.alone = p.away == 0
 	p.away++
-	p.full = p.away >= p.parallel
+	p.left++
+	h.number = p.left
+	p.full = p.away >= p.parallel || alone && h.alone
 	full := p.full
 	p.mu.Unlock()
 	if !full {
 		p.leave()
 	}
+	return h
 }
 
 // arrive lets the next request in, if it waits for the end of this one.
@@ -242,6 +281,8 @@ func (p *pool) arrive() {
 	p.mu.Unlock()
 	if full {
 		p.leave()
+	} else {
+		p.notify() // there may be room now
 	}
 }
 
@@ -274,24 +315,24 @@ func (p *pool) dismiss(err error, which func(*waiter) bool) {
 }
 
 // charge adds cost to every window and returns 0, or returns how long to wait
-// before trying again.
-func (p *pool) charge(cost Cost, service bool) (time.Duration, error) {
+// before trying again. It is not certain that the wait is that long if the end
+// of a request on its way may make room.
+func (p *pool) charge(cost Cost, service bool) (wait time.Duration, certain bool, err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	now := time.Now()
 	p.blocked = time.Time{}
 	if now.Before(p.banned) {
-		return 0, &BanError{p.banned}
+		return 0, true, &BanError{p.banned}
 	}
 	if wait := p.paused.Sub(now); !p.paused.IsZero() && wait > 0 {
-		return wait, nil
+		return wait, true, nil
 	}
 	if !p.open && !service {
-		return 0, ErrClosed
+		return 0, true, ErrClosed
 	}
 
 	earliest, _, timed := p.clock.Now()
-	var wait time.Duration
 	for _, w := range p.windows {
 		n := cost.of(w.Kind)
 		if n == 0 {
@@ -299,16 +340,18 @@ func (p *pool) charge(cost Cost, service bool) (time.Duration, error) {
 		}
 		limit := w.room(p.reserve)
 		if n > limit {
-			return 0, ErrTooHeavy
+			return 0, true, ErrTooHeavy
 		}
 		if w.Sliding {
 			w.slide(now)
-			wait = max(wait, w.frees(now, n, limit))
+			if d := w.frees(now, n, limit); d > 0 {
+				wait, certain = max(wait, d), true
+			}
 			continue
 		}
 		if !timed {
 			if !service {
-				return 0, ErrClosed
+				return 0, true, ErrClosed
 			}
 			continue
 		}
@@ -316,16 +359,17 @@ func (p *pool) charge(cost Cost, service bool) (time.Duration, error) {
 		if w.used+n > limit {
 			d, _ := p.clock.Until(stamp.Time((w.index + 1) * int64(w.Every)))
 			wait = max(wait, d, 1)
+			certain = certain || w.used-w.away+n > limit
 		}
 	}
 	if wait > 0 {
-		return wait, nil
+		return wait, certain, nil
 	}
 	for _, w := range p.windows {
 		w.used += cost.of(w.Kind)
 		w.away += cost.of(w.Kind)
 	}
-	return 0, nil
+	return 0, true, nil
 }
 
 // refund takes back the charge of a request that has not been sent.
@@ -338,7 +382,7 @@ func (h *hold) refund() {
 		if w.Sliding {
 			w.slide(time.Now())
 		} else {
-			w.used = max(0, w.used-n)
+			w.count()
 		}
 	}
 	p.mu.Unlock()
@@ -366,6 +410,7 @@ func (h *hold) done(now time.Time, r *Reply) (res result) {
 	_, latest, timed := p.clock.Now()
 
 	p.mu.Lock()
+	alone := h.alone && h.number == p.left
 	var shown *window
 	for _, w := range p.windows {
 		n := h.cost.of(w.Kind)
@@ -384,13 +429,10 @@ func (h *hold) done(now time.Time, r *Reply) (res result) {
 			w.slide(now)
 			continue
 		}
-		if r == nil && n > 0 {
-			w.late = append(w.late, spent{now, n})
-		}
 		if !timed {
-			continue
+			latest = 0
 		}
-		if m, measured := w.settle(n, h.earliest, latest, r, p.trusted, w.overdue(now)); measured {
+		if m, measured := w.settle(h, n, now, latest, r, p.trusted); measured && alone {
 			res.weight, res.measured = m, true
 		}
 	}
@@ -398,12 +440,12 @@ func (h *hold) done(now time.Time, r *Reply) (res result) {
 		res.used, res.limit = shown.used, shown.Limit
 	}
 	if r != nil {
-		if len(r.Used) > 0 && !r.Server.IsZero() {
+		if len(r.Used) > 0 && r.Server > p.last.Server {
 			p.last = *r
 		}
 		if r.Status == statusTooMany {
 			res.wait = p.pause(r)
-			p.paused = now.Add(res.wait)
+			p.paused = later(p.paused, now.Add(res.wait))
 		}
 	}
 	p.mu.Unlock()
@@ -411,52 +453,31 @@ func (h *hold) done(now time.Time, r *Reply) (res result) {
 	return res
 }
 
-// settle brings a calendar window in line with a reply, r, to a request that
-// cost n and was with the exchange at some moment from earliest to latest.
-// overdue is what the count in the reply may lack.
-func (w *window) settle(n int, earliest, latest stamp.Time, r *Reply, trusted bool, overdue int) (weight int, ok bool) {
-	first := w.index
-	if first == unknown {
-		first = w.indexOf(latest)
-	} else if i := w.indexOf(earliest); !earliest.IsZero() && i > first {
-		first = i
+// settle brings a calendar window in line with the end of a request that cost
+// n. It was with the exchange at some moment up to latest, the time of the
+// exchange now; 0 if that is not known. The weight that it returns is right if
+// no other request was on its way.
+func (w *window) settle(h *hold, n int, now time.Time, latest stamp.Time, r *Reply, trusted bool) (weight int, ok bool) {
+	defer w.count()
+	if latest == 0 {
+		w.miss(missing{n, 0, forever, now.Add(lateness)})
+		return 0, false
 	}
-	last := w.indexOf(latest)
-	if r == nil {
-		// The exchange may get to a request even after we stop waiting for it.
-		last++
+	// The exchange may have counted the request in one of these intervals.
+	first, last := int64(0), w.indexOf(latest)
+	if !h.earliest.IsZero() {
+		first = w.indexOf(h.earliest)
 	}
 
-	// Which interval the reply speaks about, if that is certain.
+	// The one that the reply speaks about, if that is certain.
 	about := int64(unknown)
 	if r != nil && !r.Server.IsZero() {
 		if i := w.indexOf(r.Server); i == w.indexOf(r.Server+stamp.Time(max(r.Unit, 1))-1) {
 			about = i
 		}
 	}
-	if about == unknown && first == last {
+	if about == unknown && r != nil && first == last {
 		about = first
-	}
-
-	switch {
-	case about > w.index:
-		fresh := w.index != unknown
-		w.roll(about)
-		if fresh {
-			w.used += n
-		}
-	case about != unknown && about < w.index:
-		// An earlier reply had a time from the future, or the clocks of two
-		// machines of the exchange differ a little. Go back, or the window
-		// would stand still until that future comes.
-		next := 0
-		if about == w.index-1 {
-			next = w.used - n
-		}
-		w.index, w.next, w.known = about, next, false
-	}
-	if last > w.index {
-		w.next += n
 	}
 
 	count, told := 0, false
@@ -467,16 +488,35 @@ func (w *window) settle(n int, earliest, latest stamp.Time, r *Reply, trusted bo
 			}
 		}
 	}
+
+	if h.contradicts && w.index != unknown && (last != w.index || about != unknown && about != w.index) {
+		w.doubt(last, now)
+		about, first = unknown, last
+	}
+	if about > w.index {
+		w.roll(about)
+	}
+
 	switch {
-	case !told:
-		w.known = false
-	case about == unknown:
-		w.used, w.known = max(w.used, count+overdue), false
-	default:
-		if w.known && count >= w.reported {
-			weight, ok = count-w.reported, true
+	case r == nil:
+		// The exchange may get to a request even after we stop waiting for it.
+		w.miss(missing{n, min(first, w.index), last + 1, now.Add(lateness)})
+	case told && about != unknown:
+		if before, known := w.told[about]; known && about == w.index && len(w.missing) == 0 && count >= before {
+			weight, ok = count-before, true
 		}
-		w.used, w.reported, w.known = count+overdue, count, true
+		w.tell(about, count, h.sent)
+		w.miss(missing{n, about + 1, last, now}) // near the turn the machine that counts may be ahead
+	case told:
+		w.miss(missing{n, min(first, w.index), last, now})
+		// The count is of one of these intervals.
+		for i := w.index; i <= last; i++ {
+			w.miss(missing{count - w.ended(i), i, i, now})
+		}
+	case about != unknown:
+		w.miss(missing{n, about, max(about, last), now})
+	default:
+		w.miss(missing{n, min(first, w.index), last, now})
 	}
 	return weight, ok
 }
@@ -529,22 +569,32 @@ func (p *pool) limit(windows []Window) {
 			continue
 		}
 		w := newWindow(limit)
-		for _, u := range p.last.Used {
-			if u.Every == w.Every && w.Kind == Weight && u.Count >= 0 && !w.Sliding {
-				w.index, w.used = w.indexOf(p.last.Server), u.Count
+		var most int // used of the old windows, besides what is on its way
+		for _, o := range old {
+			if o.Kind == w.Kind {
+				w.away = max(w.away, o.away)
+				most = max(most, o.used-o.away)
 			}
 		}
-		if w.index == unknown {
+		for _, u := range p.last.Used {
+			if u.Every == w.Every && w.Kind == Weight && u.Count >= 0 && !w.Sliding {
+				w.index = w.indexOf(p.last.Server)
+				w.told[w.index] = u.Count
+			}
+		}
+		switch {
+		case w.Sliding:
+			if most > 0 {
+				w.spent = []spent{{time.Now(), most}}
+			}
+			w.slide(time.Now())
+		case w.index == unknown:
 			// Nothing is known of the new window. Whatever is used of the old
 			// ones may have been used in it, too.
-			for _, o := range old {
-				if o.Kind == w.Kind {
-					w.used = max(w.used, o.used)
-				}
-			}
-			if w.Sliding && w.used > 0 {
-				w.spent = []spent{{time.Now(), w.used}}
-			}
+			w.miss(missing{most, 0, forever, time.Now()})
+			w.count()
+		default:
+			w.count()
 		}
 		p.windows = append(p.windows, w)
 	}

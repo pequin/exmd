@@ -19,10 +19,12 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"log/slog"
 	"math/rand/v2"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -38,7 +40,7 @@ var (
 // TestNeverOver is the main one: whatever the clocks, the delays, the lost
 // replies and the replies that do not tell, the exchange never sees more than
 // its limits. By turns the seeds run into the limit of weight, of requests and
-// of connections.
+// of connections, with one request at a time and with ten.
 func TestNeverOver(t *testing.T) {
 	for seed := *firstSeed; seed < *firstSeed+*seeds; seed++ {
 		synctest.Test(t, func(t *testing.T) {
@@ -56,6 +58,13 @@ func TestNeverOver(t *testing.T) {
 			if seed%2 == 0 {
 				delay = time.Millisecond
 			}
+			workers := uint64(6)
+			if seed/6%2 == 1 {
+				workers, limits = 16, severalAtATime(limits)
+				if seed/12%2 == 1 {
+					delay = 3 * time.Second // replies overtake one another by far
+				}
+			}
 			// Some of the minute may be used by the process that ran before.
 			m.serve(Cost{Weight: r.IntN(500)})
 			s := openSet(t, func(c *Config) { c.Limits = []byte(limits) })
@@ -64,7 +73,7 @@ func TestNeverOver(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 21*time.Minute)
 			defer cancel()
 			var wg sync.WaitGroup
-			for i := range uint64(6) {
+			for i := range workers {
 				wg.Go(func() {
 					r := rand.New(rand.NewPCG(seed, 100+i))
 					for ctx.Err() == nil {
@@ -125,6 +134,414 @@ func TestNeverOver(t *testing.T) {
 			}
 			if scarce == Weight && peak < 400 {
 				t.Errorf("seed %d: at most %d of 600 a minute is used", seed, peak)
+			}
+		})
+	}
+}
+
+// severalAtATime lets the pool of requests have ten on their way.
+func severalAtATime(limits string) string {
+	return strings.Replace(limits, `"request":   {"usage": "reply",`, `"request":   {"usage": "reply", "parallel": 10,`, 1)
+}
+
+func openSeveral(t testing.TB) *Set {
+	return openSet(t, func(c *Config) { c.Limits = []byte(severalAtATime(testLimits)) })
+}
+
+// leave sends requests off one by one, all at this moment, each alone if it
+// has to be measured first.
+func leave(t *testing.T, s *Set, m *model, calls ...Call) (tickets []*Ticket) {
+	t.Helper()
+	for _, call := range calls {
+		ticket, err := s.Acquire(t.Context(), call)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tickets = append(tickets, ticket)
+	}
+	return tickets
+}
+
+// know measures the weights, so that later no call has to go alone.
+func know(t *testing.T, s *Set, m *model, calls map[Call]int) {
+	t.Helper()
+	for call, weight := range calls {
+		if _, err := do(t.Context(), s, m, call, Cost{Weight: weight, Raw: 1}, 10*time.Millisecond, 10*time.Millisecond); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// toTurn sleeps until so long before the next minute of the exchange.
+func toTurn(m *model, before time.Duration) {
+	time.Sleep(time.Minute - time.Duration(int64(m.now())%int64(time.Minute)) - before)
+}
+
+// TestOutOfOrder: a reply that comes late does not lower the count, and
+// requests on their way stay counted.
+func TestOutOfOrder(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := newModel(0, 0, weight1m)
+		s := openSeveral(t)
+		begin(t, s, m)
+		know(t, s, m, map[Call]int{depth(1000): 50})
+		p := s.pools["request"]
+		tickets := leave(t, s, m, depth(1000), depth(1000), depth(1000), depth(1000)) // 51 is used already
+		var replies []Reply
+		for range 3 {
+			time.Sleep(10 * time.Millisecond)
+			replies = append(replies, m.serve(Cost{Weight: 50}))
+		}
+		want := func(what string, used int) {
+			t.Helper()
+			if p.windows[0].used != used {
+				t.Errorf("%s: %d is used, want %d", what, p.windows[0].used, used)
+			}
+		}
+		want("four on their way", 251)
+		tickets[2].Done(replies[2])
+		want("the last reply came first", 201+150) // nobody knows whether the other three are in 201
+		tickets[0].Done(replies[0])
+		want("then the first", 201+100)
+		tickets[1].Done(replies[1])
+		want("then the second", 201+50)
+		time.Sleep(10 * time.Millisecond)
+		m.serve(Cost{Weight: 7}) // somebody else
+		tickets[3].Done(m.serve(Cost{Weight: 50}))
+		want("then the one that knows of all", 258)
+	})
+}
+
+// TestUntold: a request that ends without a count stays counted until a reply
+// to a request that left after it.
+func TestUntold(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := newModel(0, 0, weight1m)
+		s := openSeveral(t)
+		begin(t, s, m)
+		know(t, s, m, map[Call]int{depth(1000): 50})
+		p := s.pools["request"]
+		tickets := leave(t, s, m, depth(1000), depth(1000))
+		time.Sleep(10 * time.Millisecond)
+		early := m.serve(Cost{Weight: 50}) // does not know of the other
+		silent := m.serve(Cost{Weight: 50})
+		silent.Used = nil
+		tickets[1].Done(silent)
+		tickets[0].Done(early)
+		if used := p.windows[0].used; used != 151 {
+			t.Errorf("%d is used, want 151", used)
+		}
+		time.Sleep(10 * time.Millisecond)
+		know(t, s, m, map[Call]int{depth(1000): 50})
+		if used := p.windows[0].used; used != 201 || len(p.windows[0].missing) != 0 {
+			t.Errorf("%d is used, want 201; missing %v", used, p.windows[0].missing)
+		}
+	})
+}
+
+// TestStale: a reply of the last minute comes after one of this minute. It
+// neither turns the window back nor changes what is used.
+func TestStale(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := newModel(0, 0, weight1m)
+		s := openSeveral(t)
+		begin(t, s, m)
+		know(t, s, m, map[Call]int{depth(1000): 50, depth(500): 25})
+		p := s.pools["request"]
+		toTurn(m, 100*time.Millisecond)
+		m.serve(Cost{Weight: 400})
+		tickets := leave(t, s, m, depth(1000), depth(500))
+		time.Sleep(50 * time.Millisecond)
+		old := m.serve(Cost{Weight: 50})
+		time.Sleep(100 * time.Millisecond)
+		fresh := m.serve(Cost{Weight: 25})
+		time.Sleep(50 * time.Millisecond)
+		tickets[1].Done(fresh)
+		index := p.windows[0].index
+		tickets[0].Done(old)
+		if w := p.windows[0]; w.index != index || w.told[index] != 25 || w.used > 75 {
+			t.Errorf("interval %d, was %d; told %v, used %d", w.index, index, w.told, w.used)
+		}
+		time.Sleep(10 * time.Millisecond)
+		know(t, s, m, map[Call]int{depth(1000): 50})
+		if used := p.windows[0].used; used != 75 {
+			t.Errorf("%d is used in the new minute, want 75", used)
+		}
+	})
+}
+
+// TestNearTurn: a reply that comes after the turn of the minute, but speaks of
+// the last one, leaves its request in both: the machine that counts may be
+// ahead of the one that writes the time. A count that does not tell its minute
+// holds for the present one.
+func TestNearTurn(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		reply func(r *Reply)
+		want  int // used in the new minute, before the next reply
+	}{
+		{"with a count", func(*Reply) {}, 51},
+		{"without a count", func(r *Reply) { r.Used = nil }, 51},
+		{"a count without a time", func(r *Reply) { r.Server = 0; r.Used[0].Count = 300 }, 301},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			m := newModel(0, 0, weight1m)
+			s := openSeveral(t)
+			begin(t, s, m)
+			know(t, s, m, map[Call]int{depth(1000): 50, timeCall: 1})
+			toTurn(m, 50*time.Millisecond)
+			slow := leave(t, s, m, depth(1000))[0]
+			reply := m.serve(Cost{Weight: 50})
+			time.Sleep(200 * time.Millisecond)
+			c.reply(&reply)
+			slow.Done(reply)
+			leave(t, s, m, timeCall)
+			if used := s.pools["request"].windows[0].used; used != c.want {
+				t.Errorf("%s: %d is used in the new minute, want %d", c.name, used, c.want)
+			}
+		})
+	}
+}
+
+// TestCheck: under a load that never pauses and never meets the limit, a new
+// weight is found in an hour and a few seconds.
+func TestCheck(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		wide := Window{Kind: Weight, Every: time.Minute, Limit: 60000}
+		m := newModel(0, 0, wide)
+		var log collector
+		s := openSet(t, func(c *Config) { c.Limits, c.Log = []byte(severalAtATime(testLimits)), slog.New(&log) })
+		if _, err := do(t.Context(), s, m, timeCall, Cost{Weight: 1}, 0, 0); err != nil {
+			t.Fatal(err)
+		}
+		s.pools["request"].limit([]Window{wide})
+		log.changes()
+		var cost atomic.Int64
+		cost.Store(5)
+		ctx, cancel := context.WithTimeout(t.Context(), 61*time.Minute)
+		defer cancel()
+		var wg sync.WaitGroup
+		for i := range uint64(9) {
+			wg.Go(func() {
+				r := rand.New(rand.NewPCG(3, i))
+				for ctx.Err() == nil {
+					ticket, err := s.Acquire(ctx, depth(100))
+					if err != nil {
+						return
+					}
+					time.Sleep(time.Second/2 + r.N(time.Second))
+					reply := m.serve(Cost{Weight: int(cost.Load())})
+					time.Sleep(time.Second/2 + r.N(time.Second))
+					ticket.Done(reply)
+				}
+			})
+		}
+		time.Sleep(time.Minute)
+		cost.Store(4)
+		wg.Wait()
+		if c := log.changes(); len(c) != 1 || c[0].New != 4 {
+			t.Errorf("changes: %v", c)
+		}
+	})
+}
+
+// TestDue: a call is to be measured at first, then once an hour, and again at
+// once while a new weight is not certain. If replies do not tell, five tries an
+// hour are enough.
+func TestDue(t *testing.T) {
+	s := openSet(t, nil)
+	now := time.Now()
+	due := func(want bool, what string) {
+		t.Helper()
+		if got := s.weights.due(depth(100), now); got != want {
+			t.Errorf("%s: due %v", what, got)
+		}
+	}
+	due(true, "at first")
+	s.weights.measured(depth(100), 5, now)
+	now = now.Add(checkEvery - 1)
+	due(false, "within the hour")
+	now = now.Add(1)
+	due(true, "in an hour")
+	s.weights.measured(depth(100), 4, now)
+	due(true, "after a new weight")
+	s.weights.measured(depth(100), 4, now)
+	due(false, "once it is certain")
+	now = now.Add(checkEvery)
+	for range checkTries {
+		due(true, "nothing is told")
+	}
+	due(false, "after five tries")
+	now = now.Add(checkEvery)
+	due(true, "an hour after them")
+}
+
+// TestRoom: a request that has no room only because others are on their way
+// waits for them, not for the next minute, and is not refused.
+func TestRoom(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := newModel(0, 0, weight1m)
+		s := openSeveral(t)
+		begin(t, s, m)
+		know(t, s, m, map[Call]int{depth(1000): 50})
+		toTurn(m, -time.Second) // a new minute: this weight of somebody else is not taken for ours
+		m.serve(Cost{Weight: 400})
+		know(t, s, m, map[Call]int{depth(1000): 50}) // 450
+		tickets := leave(t, s, m, depth(1000), depth(1000))
+		time.Sleep(10 * time.Millisecond)
+		m.serve(Cost{Weight: 50})
+		tickets[1].Done(m.serve(Cost{Weight: 50})) // 550, and 600 by our count
+		var got error
+		start, took := time.Now(), time.Duration(0)
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+			defer cancel()
+			var ticket *Ticket
+			if ticket, got = s.Acquire(ctx, depth(1000)); got == nil {
+				took = time.Since(start)
+				ticket.Done(m.serve(Cost{Weight: 50}))
+			}
+		})
+		time.Sleep(time.Second)
+		tickets[0].Done(Reply{Status: 200, Server: m.now(), Unit: 1, Used: []Usage{{time.Minute, 500}}})
+		wg.Wait()
+		if got != nil || took != time.Second || m.violations > 0 {
+			t.Errorf("%v after %v, %d over the limit", got, took, m.violations)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		start = time.Now()
+		if _, err := s.Acquire(ctx, depth(1000)); err != ErrExhausted || time.Since(start) > 0 {
+			t.Errorf("no room for certain: %v after %v", err, time.Since(start))
+		}
+	})
+}
+
+// TestAlone: a weight is measured by a request that goes alone, once an hour,
+// and never by one of several. A weight that the exchange has changed is found
+// under full load; the weights that it has not changed stay.
+func TestAlone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := newModel(0, 0, Window{Kind: Weight, Every: time.Minute, Limit: 6000})
+		var log collector
+		s := openSet(t, func(c *Config) {
+			c.Limits, c.Log = []byte(severalAtATime(strings.ReplaceAll(testLimits, `"limit": 700`, `"limit": 100000`))), slog.New(&log)
+		})
+		if _, err := do(t.Context(), s, m, timeCall, Cost{Weight: 1}, 0, 0); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.SetLimits("rest", []Window{m.windows[0], {Kind: Raw, Every: 5 * time.Minute, Limit: 100000}}); err != nil {
+			t.Fatal(err)
+		}
+		log.changes() // of the limits
+		var mu sync.Mutex
+		real := map[Call]int{depth(100): 5, depth(500): 25, depth(1000): 50}
+		away, most, single := 0, 0, 0
+		ctx, cancel := context.WithTimeout(t.Context(), 3*time.Hour)
+		defer cancel()
+		var wg sync.WaitGroup
+		for i := range 16 {
+			wg.Go(func() {
+				r := rand.New(rand.NewPCG(1, uint64(i)))
+				for ctx.Err() == nil {
+					call := depth([]int{100, 500, 1000}[r.IntN(3)])
+					ticket, err := s.Acquire(ctx, call)
+					if err != nil {
+						return
+					}
+					mu.Lock()
+					away++
+					most = max(most, away)
+					p := ticket.holds[0].pool
+					p.mu.Lock()
+					if p.full && away == 1 {
+						single++
+					}
+					p.mu.Unlock()
+					cost := real[call]
+					mu.Unlock()
+					time.Sleep(r.N(300 * time.Millisecond))
+					reply := m.serve(Cost{Weight: cost})
+					time.Sleep(r.N(300 * time.Millisecond))
+					mu.Lock()
+					away--
+					mu.Unlock()
+					ticket.Done(reply)
+				}
+			})
+		}
+		time.Sleep(90 * time.Minute)
+		if c := log.changes(); len(c) > 0 {
+			t.Errorf("nothing has changed, but %v", c)
+		}
+		mu.Lock()
+		real[depth(1000)] = 40
+		mu.Unlock()
+		wg.Wait()
+		if c := log.changes(); len(c) != 1 || c[0] != (Change{File: weightsFile, Name: "rest/depth/1000", Old: 50, New: 40}) {
+			t.Errorf("changes: %v", c)
+		}
+		if most != 10 || single < 9 || single > 100 {
+			t.Errorf("%d at a time, %d alone in three hours", most, single)
+		}
+		if m.violations > 0 {
+			t.Errorf("%d over the limit", m.violations)
+		}
+	})
+}
+
+// TestSeveralThroughput: ten at a time are ten times as fast, also with a wrong
+// time in between, and the limit is used up.
+func TestSeveralThroughput(t *testing.T) {
+	for _, c := range []struct {
+		name  string
+		wrong time.Duration
+		cost  int
+		call  Call
+		least int // of 10 minutes
+	}{
+		{"light requests", 0, 1, timeCall, 5500},
+		{"heavy requests", 0, 50, depth(1000), 5400},
+		{"a time from the future", time.Hour, 50, depth(1000), 4700},
+		{"a time from the next minute", time.Minute, 50, depth(1000), 4700},
+		{"a time from the past", -time.Hour, 50, depth(1000), 4700},
+		{"a time from the last minute", -time.Minute, 50, depth(1000), 4700},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			m := newModel(3*time.Hour, 0, weight1m)
+			s := openSeveral(t)
+			begin(t, s, m)
+			s.pools["request"].limit([]Window{weight1m})
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Minute)
+			defer cancel()
+			var mu sync.Mutex
+			weight, n := 0, 0
+			var wg sync.WaitGroup
+			for i := range 12 {
+				wg.Go(func() {
+					r := rand.New(rand.NewPCG(7, uint64(i)))
+					for {
+						ticket, err := s.Acquire(ctx, c.call)
+						if err != nil {
+							return
+						}
+						time.Sleep(100*time.Millisecond + r.N(60*time.Millisecond))
+						reply := m.serve(Cost{Weight: c.cost})
+						mu.Lock()
+						weight += c.cost
+						if n++; n == 30 {
+							reply.Server += stamp.Time(c.wrong)
+						}
+						mu.Unlock()
+						time.Sleep(100*time.Millisecond + r.N(60*time.Millisecond))
+						ticket.Done(reply)
+					}
+				})
+			}
+			wg.Wait()
+			if m.violations > 0 || weight < c.least {
+				t.Errorf("%s: %d of 6000 used in 10 minutes, %d over the limit", c.name, weight, m.violations)
 			}
 		})
 	}
