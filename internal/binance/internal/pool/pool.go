@@ -45,8 +45,10 @@ const (
 	statusTooMany = 429
 	statusBanned  = 418
 
-	// defaultPause is for a 429 or 418 that does not say how long to wait.
+	// For a 429 or 418 that does not say how long to wait. The shortest ban of
+	// the exchange is two minutes.
 	defaultPause = time.Minute
+	defaultBan   = 2 * time.Minute
 )
 
 // Reply is what the exchange says about the limits in a reply.
@@ -413,10 +415,14 @@ func (p *pool) pause(r *Reply) time.Duration {
 			wait = max(wait, d)
 		}
 	}
-	if wait <= 0 {
-		wait = defaultPause
+	switch {
+	case wait > 0:
+		return wait
+	case r.Status == statusBanned:
+		return defaultBan
+	default:
+		return defaultPause
 	}
-	return wait
 }
 
 // ban stops the pool until the given moment.

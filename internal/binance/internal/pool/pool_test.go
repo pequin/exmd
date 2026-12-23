@@ -506,6 +506,15 @@ func TestTooManyAndBan(t *testing.T) {
 		}
 		time.Sleep(2 * time.Minute)
 		wait()
+
+		// A ban that does not say how long it is lasts for the shortest one.
+		answer(Reply{Status: 418})
+		time.Sleep(defaultBan - time.Second)
+		if _, err := s.Acquire(t.Context(), depth(100)); err != ErrBanned {
+			t.Errorf("a ban that says nothing: %v", err)
+		}
+		time.Sleep(time.Second)
+		wait()
 	})
 }
 
