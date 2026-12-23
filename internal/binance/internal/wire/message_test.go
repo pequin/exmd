@@ -429,11 +429,13 @@ func TestBan(t *testing.T) {
 		}
 	}
 	header := func(name string) (string, bool) { return "120", name == "Retry-After" }
-	if p, e := Response(429, header, nil); p.RetryAfter != 2*time.Minute || e == nil {
+	if p, e := Response(429, header, nil); p.RetryAfter != 2*time.Minute || e == nil || !e.Limited() || (&Error{Status: 400}).Limited() {
 		t.Errorf("429: %+v, %v", p, e)
 	}
-	if p, e := Response(200, none, []byte(`{}`)); p.Status != 200 || e != nil {
-		t.Errorf("200: %+v, %v", p, e)
+	for _, status := range []int{101, 200, 204} {
+		if p, e := Response(status, none, []byte(`{}`)); p.Status != status || e != nil {
+			t.Errorf("%d: %+v, %v", status, p, e)
+		}
 	}
 	// In WS-API as well, if data is not there.
 	var r Reader

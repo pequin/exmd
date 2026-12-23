@@ -153,6 +153,12 @@ func (s *Set) Dial(ctx context.Context, host string) (*Ticket, error) {
 	return s.Acquire(ctx, Call{Host: host, Name: dial})
 }
 
+// Sending tells that the request goes out only now, because something had to be
+// done after Acquire, such as to connect. The clock is the better for it.
+func (t *Ticket) Sending() {
+	t.sent = time.Now()
+}
+
 // Done ends the request with the reply of the exchange, an error reply too.
 func (t *Ticket) Done(r Reply) {
 	t.once.Do(func() {

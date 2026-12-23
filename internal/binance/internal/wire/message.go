@@ -17,6 +17,7 @@ package wire
 import (
 	"encoding/json/v2"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 	"time"
@@ -46,19 +47,25 @@ func (e *Error) Error() string {
 }
 
 // Response reads what a reply of REST, or a refusal of a WebSocket handshake,
-// says about the limits, and the error unless the status is 2xx. header returns
+// says about the limits, and the error unless the status is 2xx or 101. header returns
 // a header by its name, as the method Header of rscl.Response does.
 //
 // The end of a ban comes in the header Retry-After, or in the text of the
 // error: the documentation of Spot promises both, that of futures the text.
 func Response(status int, header func(name string) (string, bool), body []byte) (pool.Reply, *Error) {
 	p := limitsOf(status, header)
-	if status >= 200 && status < 300 {
+	if status == http.StatusSwitchingProtocols || status >= 200 && status < 300 {
 		return p, nil
 	}
 	e := parseError(status, body)
 	p.RetryAt, p.Code, p.Text = e.until, e.Code, e.Msg
 	return p, e
+}
+
+// Limited reports whether the refusal is about the limits, status 429 or 418.
+// Package pool writes those to the log.
+func (e *Error) Limited() bool {
+	return e.Status == http.StatusTooManyRequests || e.Status == http.StatusTeapot
 }
 
 func parseError(status int, body []byte) *Error {

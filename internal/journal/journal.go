@@ -45,6 +45,7 @@ const (
 	FileFailed = "file failed"       // ERROR: a file could not be read or written
 	TooMany    = "too many requests" // WARN: status 429
 	Refused    = "refused"           // WARN: any other error of the exchange
+	NoConnect  = "cannot connect"    // WARN
 	Lost       = "connection lost"   // WARN
 	Gap        = "data gap"          // WARN: some events of a stream are missing
 	Reserve    = "reserve used"      // WARN: a request went the other way, by WS-API
@@ -52,6 +53,7 @@ const (
 	Limits     = "limits loaded"     // INFO: a pool is open
 	Changed    = "exchange changed"  // INFO: a weight or a limit
 	Connected  = "connected"         // INFO
+	Replacing  = "replacing"         // INFO: a new connection is opened next to a good one
 	Request    = "request"           // DEBUG: every request
 )
 
@@ -66,6 +68,7 @@ const (
 	Action = "action" // "read" or "write" of a file
 	Path   = "path"
 	Code   = "code"
+	Reason = "reason" // why, in a word or two that do not vary
 
 	Status   = "status"
 	Text     = "text"   // what the exchange says
@@ -74,7 +77,7 @@ const (
 	Repeated = "repeated" // how many records like this one have been left out
 )
 
-var apart = []string{Venue, Host, Pool, Call, Stream, File, Action, Path, Code}
+var apart = []string{Venue, Host, Pool, Call, Stream, File, Action, Path, Code, Reason}
 
 // interval is how often a warning or an error may be repeated.
 const interval = time.Minute

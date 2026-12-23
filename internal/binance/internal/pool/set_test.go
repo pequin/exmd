@@ -421,8 +421,11 @@ func TestLog(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		time.Sleep(time.Second)
+		ticket.Sending()
+		time.Sleep(20 * time.Millisecond)
 		ticket.Lost()
-		if r := log.take(journal.Request); len(r) != 1 || r[0]["status"].Int64() != 0 || r[0]["cost"].Int64() != 1 || r[0]["pool"].String() != "funding" {
+		if r := log.take(journal.Request); len(r) != 1 || r[0]["took"].Duration() != 20*time.Millisecond || r[0]["status"].Int64() != 0 || r[0]["cost"].Int64() != 1 || r[0]["pool"].String() != "funding" {
 			t.Errorf("a lost request: %v", r)
 		}
 
