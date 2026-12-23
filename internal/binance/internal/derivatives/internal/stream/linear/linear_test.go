@@ -364,8 +364,8 @@ func TestStreams(t *testing.T) {
 			if strings.Contains(name, "@depth") || strings.Contains(name, "@rpiDepth") || strings.HasSuffix(name, "@bookTicker") || strings.HasSuffix(name, "@trade") {
 				want = public
 			}
-			if url := server.URL(name); url != want {
-				t.Errorf("%s at %s", name, url)
+			if urls := server.URLs(name); !slices.Equal(urls, []string{want, want}) {
+				t.Errorf("%s at %s", name, urls)
 			}
 		}
 		if len(asked) != 15 || len(server.Conns()) != 26 {

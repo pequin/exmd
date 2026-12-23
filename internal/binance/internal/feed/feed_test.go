@@ -18,10 +18,12 @@ import (
 	"bytes"
 	"context"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"runtime"
 	"runtime/debug"
@@ -43,9 +45,10 @@ import (
 )
 
 const (
-	weights = `{"stream": {"dial": {"charges": [{"pool": "handshake", "connections": 1}]}}}`
+	weights = `{"stream": {"dial": {"charges": [{"pool": "handshake", "connections": 1}]}}, "other": {"dial": {"charges": [{"pool": "handshake", "connections": 1}]}}}`
 	limits  = `{"pools": {"handshake": {"usage": "none", "fixed": true, "parallel": 8, "windows": [{"kind": "connections", "every": "5m", "limit": 300, "sliding": true}]}},
-		"hosts": {"stream": {"socket": {"messages": 5, "every": "1s", "streams": 1024, "request": 200, "load": 10000, "lifetime": "4h"}}}}`
+		"hosts": {"stream": {"socket": {"messages": 5, "every": "1s", "streams": 1024, "request": 200, "load": 10000, "lifetime": "4h"}},
+			"other": {"socket": {"messages": 5, "every": "1s", "streams": 1000, "request": 200, "load": 10000, "lifetime": "4h"}}}}`
 )
 
 // exchange is a server with streams of numbers.
@@ -55,15 +58,17 @@ type exchange struct {
 
 	mu     sync.Mutex
 	subs   map[*fake.Conn]map[string]bool
-	number map[string]int64        // of the last event
-	size   map[string]int          // bytes of an event
-	every  map[string]int          // in how many steps there is one; 0 is 1
-	most   int                     // streams of a connection
-	bad    map[string]bool         // streams that are refused
-	shut   func(c *fake.Conn) bool // breaks the connection at a SUBSCRIBE
-	deaf   func(c *fake.Conn) bool // does not answer
-	asked  map[string]int          // requests by method
-	long   int                     // the longest request
+	number map[string]int64                     // of the last event
+	size   map[string]int                       // bytes of an event
+	every  map[string]int                       // in how many steps there is one; 0 is 1
+	most   int                                  // streams of a connection
+	bad    map[string]bool                      // streams that are refused
+	shut   func(c *fake.Conn) bool              // breaks the connection at a SUBSCRIBE
+	deaf   func(c *fake.Conn) bool              // does not answer
+	mute   func(c *fake.Conn, name string) bool // does not send a stream
+	down   sync.Map                             // addresses that let nobody in
+	asked  map[string]int                       // requests by method
+	long   int                                  // the longest request
 }
 
 func newExchange(t *testing.T) *exchange {
@@ -148,7 +153,7 @@ func (x *exchange) send(step int) {
 			continue
 		}
 		for name := range have {
-			if msgs[name] != "" {
+			if msgs[name] != "" && (x.mute == nil || !x.mute(c, name)) {
 				c.Send(msgs[name])
 			}
 		}
@@ -311,6 +316,22 @@ func numbered() Kind[event] {
 
 func newRig(t *testing.T, x *exchange, kind Kind[event], step time.Duration) *rig {
 	t.Helper()
+	return newRigAt(t, x, kind, step, session.Address{})
+}
+
+// second is another address of the exchange.
+var second = session.Address{Host: "other", URL: "ws://second/second"}
+
+func (x *exchange) dial(ctx context.Context, network, address string) (net.Conn, error) {
+	host, _, _ := strings.Cut(address, ":")
+	if _, down := x.down.Load(host); down {
+		return nil, errors.New("no route")
+	}
+	return x.Dial(ctx, network, address)
+}
+
+func newRigAt(t *testing.T, x *exchange, kind Kind[event], step time.Duration, second session.Address) *rig {
+	t.Helper()
 	r := &rig{t: t, x: x, l: &logs{}, u: &user{t: t, last: map[string]int64{}, got: map[string]int{}, lost: map[string]int64{}, open: map[string]int64{}}}
 	log := slog.New(slog.NewTextHandler(r.l, nil))
 	set, err := pool.Open(pool.Config{Weights: []byte(weights), Limits: []byte(limits), Log: log})
@@ -319,7 +340,7 @@ func newRig(t *testing.T, x *exchange, kind Kind[event], step time.Duration) *ri
 	}
 	r.c = conductor.New(log)
 	r.stop = x.trade(step)
-	r.Feed = Open(Config{Host: "stream", URL: "ws://exchange", Set: set, Member: r.c.Join("test"), Log: log, Options: []wscl.Option{wscl.NetDialer(x.Dial)}}, kind, r.u.emit, r.u.gap)
+	r.Feed = Open(Config{Host: "stream", URL: "ws://first/first", Second: second, Set: set, Member: r.c.Join("test"), Log: log, Options: []wscl.Option{wscl.NetDialer(x.dial)}}, kind, r.u.emit, r.u.gap)
 	return r
 }
 
@@ -841,7 +862,7 @@ func TestLostSubscription(t *testing.T) {
 			delete(r.x.subs[c], "b@test")
 			r.x.subs[c]["d@test"] = true
 		})
-		time.Sleep(11 * time.Minute)
+		time.Sleep(40 * time.Second)
 		if len(r.x.with("b@test")) != 2 || len(r.x.with("d@test")) != 0 || r.l.count(`msg="subscribed again"`, "first=b@test", "missing=1") != 1 {
 			t.Errorf("B %d times, D %d times: %s", len(r.x.with("b@test")), len(r.x.with("d@test")), r.l.b.String())
 		}
@@ -849,6 +870,105 @@ func TestLostSubscription(t *testing.T) {
 		if n := len(r.x.Attempts()); n != 2 {
 			t.Errorf("%d connections", n)
 		}
+	})
+}
+
+// at tells where the copies of a stream come from.
+func (x *exchange) at(name string) string {
+	var all []string
+	for _, c := range x.with(name) {
+		all = append(all, c.URL)
+	}
+	slices.Sort(all)
+	return strings.Join(all, " ")
+}
+
+// fall makes an address fail, with all that is connected to it.
+func (x *exchange) fall(host string) {
+	x.down.Store(host, true)
+	for _, c := range x.alive() {
+		if c.URL == "/"+host {
+			c.Break()
+		}
+	}
+}
+
+// TestTwoAddresses: the copies come from different addresses. When one fails,
+// nothing is lost, and there are two copies again soon; when it works again,
+// it is used again.
+func TestTwoAddresses(t *testing.T) {
+	test(t, func(t *testing.T) {
+		x := newExchange(t)
+		r := newRigAt(t, x, numbered(), 100*time.Millisecond, second)
+		defer r.close()
+		if r.limits.Streams != 1000 {
+			t.Errorf("%d streams on a socket", r.limits.Streams)
+		}
+		r.Add(Stream{"A", 0}, Stream{"B", 0})
+		time.Sleep(4 * time.Minute)
+		both := "/first /second"
+		for i, host := range []string{"first", "second"} {
+			if at := x.at("a@test"); at != both {
+				t.Errorf("before %s fails: %q", host, at)
+			}
+			x.fall(host)
+			time.Sleep(time.Minute)
+			still := "/" + []string{"second", "first"}[i]
+			if at := x.at("a@test"); at != still+" "+still {
+				t.Errorf("%s has failed: %q", host, at)
+			}
+			x.down.Delete(host)
+			time.Sleep(61 * time.Minute)
+		}
+		if at := x.at("b@test"); at != both {
+			t.Errorf("in the end: %q", at)
+		}
+		r.whole("an address fails")
+	})
+}
+
+// TestMute: an address takes the subscription and does not send one of the
+// streams. Its copies come from the other one then.
+func TestMute(t *testing.T) {
+	test(t, func(t *testing.T) {
+		x := newExchange(t)
+		x.every["b@test"] = 20 // every two seconds
+		x.mute = func(c *fake.Conn, name string) bool { return c.URL == "/second" && name == "b@test" }
+		r := newRigAt(t, x, numbered(), 100*time.Millisecond, second)
+		defer r.close()
+		r.Add(Stream{"A", 0}, Stream{"B", 0})
+		time.Sleep(secondAfter + 100*time.Second)
+		if at := x.at("b@test"); at != "/first /second" {
+			t.Errorf("too soon: %q", at)
+		}
+		time.Sleep(40 * time.Second)
+		if at := x.at("b@test"); at != "/first /first" {
+			t.Errorf("mute at the second address: %q", at)
+		}
+		time.Sleep(90 * time.Minute)
+		if at := x.at("b@test"); at != "/first /first" {
+			t.Errorf("tried again: %q", at)
+		}
+		if r.l.count(`msg="mute stream"`, "stream=b@test", "streams=2") != 1 || r.l.count("why=mute") != 1 {
+			t.Errorf("the log: %s", r.l.b.String())
+		}
+		r.whole("mute")
+	})
+}
+
+// TestQuiet: streams that say little are not taken for mute ones.
+func TestQuiet(t *testing.T) {
+	test(t, func(t *testing.T) {
+		x := newExchange(t)
+		x.every["a@test"] = 700
+		r := newRigAt(t, x, numbered(), 100*time.Millisecond, second)
+		defer r.close()
+		r.Add(Stream{"A", 0}, Stream{"B", 0})
+		time.Sleep(3 * time.Hour)
+		if n := r.l.count(`msg="mute stream"`); n > 0 {
+			t.Errorf("mute %d times", n)
+		}
+		r.whole("quiet")
 	})
 }
 
@@ -1270,7 +1390,11 @@ func chaos(t *testing.T, seed uint64) {
 	x.shut = func(*fake.Conn) bool { return !gentle && chance(25) }
 	kind := numbered()
 	kind.PerSocket = 3 + r.IntN(5)
-	f := newRig(t, x, kind, 200*time.Millisecond)
+	to := session.Address{}
+	if r.IntN(2) == 0 {
+		to = second
+	}
+	f := newRigAt(t, x, kind, 200*time.Millisecond, to)
 	f.u.chaos = true
 
 	names := []string{"A", "B", "C", "D", "E", "F", "G", "H", "I", "J"}
@@ -1287,12 +1411,13 @@ func chaos(t *testing.T, seed uint64) {
 			continue
 		}
 		c := open[r.IntN(len(open))]
-		what := r.IntN(8)
-		if gentle && what < 4 {
+		what := r.IntN(9)
+		if gentle && (what < 4 || what == 8) {
 			// Not before all have two copies again, those with the least lag.
 			well := time.Since(hurt) > 2*time.Minute
 			for name := range in {
-				well = well && len(x.with(strings.ToLower(name)+"@test")) >= 2
+				at := x.at(strings.ToLower(name) + "@test")
+				well = well && strings.Contains(at, " ") && (what < 8 || strings.Contains(at, "/first") && strings.Contains(at, "/second"))
 			}
 			if !well {
 				continue
@@ -1313,6 +1438,15 @@ func chaos(t *testing.T, seed uint64) {
 			c.Lag(0)
 		case 6:
 			x.see(func() { x.size[strings.ToLower(names[r.IntN(len(names))])+"@test"] = r.IntN(1800) })
+		case 8: // an address fails for a while, and then the copies are elsewhere
+			host := []string{"first", "second"}[r.IntN(2)]
+			if to.URL == "" {
+				continue
+			}
+			x.fall(host)
+			time.Sleep(r.N(5 * time.Minute))
+			x.down.Delete(host)
+			hurt = time.Now()
 		case 7:
 			if gentle {
 				continue

@@ -49,6 +49,7 @@ const (
 	fewerFor   = 24 * time.Hour   // how long a lower limit of streams is believed in
 	singleFor  = 10 * time.Minute // since the machine was short of something last, until the second copies come back
 	breakAgain = time.Minute      // two breaks within it are the fault of the socket
+	muteFor    = 30               // seconds in which only the other copy brings something, until something is done
 )
 
 // place is a stream on a socket.
@@ -59,6 +60,8 @@ type place[E any] struct {
 
 	load float64 // bytes a second, over the last ten seconds or so
 	hot  int     // for how many seconds it has been too much for a shared socket
+	rate float64 // bytes in the last second
+	mute int     // in how many seconds the other copy has brought something since this one has
 }
 
 // seat is one of the two copies of a stream: where it is, or when it is to be.
@@ -228,7 +231,11 @@ func (s *socket[E]) bring(places []*place[E]) {
 	s.recount()
 	if s.session == nil {
 		f := s.f
-		s.session = session.Open(session.Config{Host: f.cfg.Host, URL: f.cfg.URL, Set: f.cfg.Set, Log: f.cfg.Log, Options: f.cfg.Options, Permit: s.permit}, s)
+		cfg := session.Config{Host: f.cfg.Host, URL: f.cfg.URL, Other: f.cfg.Second, Set: f.cfg.Set, Log: f.cfg.Log, Options: f.cfg.Options, Permit: s.permit}
+		if s.side == 1 && f.cfg.Second.URL != "" {
+			cfg.Host, cfg.URL, cfg.Other = f.cfg.Second.Host, f.cfg.Second.URL, session.Address{Host: f.cfg.Host, URL: f.cfg.URL}
+		}
+		s.session = session.Open(cfg, s)
 		return
 	}
 	for _, l := range s.open {
@@ -486,8 +493,8 @@ func (f *Feed[E]) measure(now time.Time) {
 		steady := len(s.open) == 1 && s.open[0].ready
 		s.load = 0
 		for _, p := range s.places {
-			if rate := float64(p.bytes.Swap(0)) / d; steady {
-				p.load += (rate - p.load) * 0.1
+			if p.rate = float64(p.bytes.Swap(0)) / d; steady {
+				p.load += (p.rate - p.load) * 0.1
 			}
 			p.stream.load = p.load
 			s.load += p.load
@@ -512,6 +519,40 @@ func (f *Feed[E]) measure(now time.Time) {
 		}
 	}
 	f.narrow = late > 1 && late*3 > len(f.sockets)
+	for _, s := range f.sockets {
+		f.listen(s, now)
+	}
+}
+
+// listen finds the streams of which one copy brings nothing, though the exchange
+// has confirmed it, and the other does. Either the exchange has lost the
+// subscription, which its list will show, or the address does not have the
+// stream, or not now. Then the socket goes to the other address.
+func (f *Feed[E]) listen(s *socket[E], now time.Time) {
+	ask := false
+	steady := len(s.open) == 1 && s.open[0].ready
+	for _, p := range s.places {
+		other := p.stream.seats[1-s.side].place
+		switch {
+		case p.rate > 0 || !steady:
+			p.mute = 0
+		case other != nil && other.rate > 0:
+			p.mute++
+			ask = ask || p.mute == muteFor
+		}
+		if p.mute >= 2*muteFor {
+			f.log.Warn(journal.Mute, journal.Stream, p.stream.name, "socket", s.number, "streams", len(s.places))
+			for _, p := range s.places {
+				p.mute = 0
+			}
+			s.open[0].conn.Elsewhere("mute")
+			return
+		}
+	}
+	if ask {
+		s.open[0].listed = now
+		s.open[0].request(list, nil, nil)
+	}
 }
 
 // watch looks after the connections of a socket.

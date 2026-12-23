@@ -22,6 +22,11 @@
 // own. What the copies bring is joined into one stream in order and without
 // repeats, see stream.
 //
+// If the exchange has two addresses for the same data, the first copies come
+// from the one and the second ones from the other, so that a failure of either
+// address leaves one copy. When an address does not work, its copies come from
+// the other until it does.
+//
 // So nothing here has to be done in a hurry or at the risk of the data. A
 // stream moves to another socket by getting one more copy there, and only when
 // that works the old one goes. A connection is replaced in the same way.
@@ -49,6 +54,7 @@ import (
 	"github.com/pequin/wscl"
 
 	"github.com/pequin/exmd/internal/binance/internal/pool"
+	"github.com/pequin/exmd/internal/binance/internal/session"
 	"github.com/pequin/exmd/internal/binance/internal/wire"
 	"github.com/pequin/exmd/internal/conductor"
 	"github.com/pequin/exmd/internal/journal"
@@ -125,7 +131,8 @@ func Number(field string, unit int64) func(data []byte) (int64, bool) {
 
 // Config is what a Feed is made of.
 type Config struct {
-	Host, URL string            // as in session.Config
+	Host, URL string            // as in session.Config, for the first copies
+	Second    session.Address   // for the second copies; zero: the same
 	Set       *pool.Set         // the limits of the exchange
 	Member    *conductor.Member // the market, for our own limits
 	Log       *slog.Logger      // nil: slog.Default
@@ -145,7 +152,7 @@ type Feed[E any] struct {
 	emit   func(e *E)
 	gap    func(g market.Gap)
 	log    *slog.Logger
-	limits *pool.Socket // of any connection
+	limits *pool.Socket // of any connection, at either address
 	begin  time.Time
 	closed atomic.Bool
 	work   sync.WaitGroup // sockets that are being closed
@@ -171,9 +178,12 @@ type Feed[E any] struct {
 // not above After, the exchange has started its numbers anew. Both must be quick,
 // may call Add and Remove, and must not call Close.
 func Open[E any](cfg Config, kind Kind[E], emit func(e *E), gap func(g market.Gap)) *Feed[E] {
-	f := &Feed[E]{cfg: cfg, kind: kind, emit: emit, gap: gap, begin: time.Now(), limits: cfg.Set.Socket(cfg.Host)}
-	if f.limits == nil || f.limits.Streams == 0 {
-		log.Fatalf("feed: %q is not a host of streams", cfg.Host)
+	f := &Feed[E]{cfg: cfg, kind: kind, emit: emit, gap: gap, begin: time.Now()}
+	f.limits = f.limitsOf(cfg.Host)
+	if cfg.Second.URL != "" { // any copy may have to come from either
+		s := f.limitsOf(cfg.Second.Host)
+		f.limits.Streams, f.limits.Request = min(f.limits.Streams, s.Streams), min(f.limits.Request, s.Request)
+		f.limits.Load, f.limits.Lifetime = min(f.limits.Load, s.Load), min(f.limits.Lifetime, s.Lifetime)
 	}
 	if kind.PerSocket <= 0 || kind.Suffix == "" {
 		log.Fatalf("feed: kind %q with %d streams a socket", kind.Suffix, kind.PerSocket)
@@ -188,6 +198,14 @@ func Open[E any](cfg Config, kind Kind[E], emit func(e *E), gap func(g market.Ga
 	f.board.init(&f.kind, f.limits)
 	f.done.Go(f.run)
 	return f
+}
+
+func (f *Feed[E]) limitsOf(host string) *pool.Socket {
+	l := f.cfg.Set.Socket(host)
+	if l == nil || l.Streams == 0 {
+		log.Fatalf("feed: %q is not a host of streams", host)
+	}
+	return l
 }
 
 // now is the time since the start, by a clock that nobody sets.

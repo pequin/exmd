@@ -96,8 +96,10 @@ func TestRead(t *testing.T) {
 // TestMicroseconds: Spot sends milliseconds unless asked, and they would be read
 // as times in January 1970.
 func TestMicroseconds(t *testing.T) {
-	if u, err := url.Parse(address); err != nil || u.Query().Get("timeUnit") != "MICROSECOND" {
-		t.Errorf("%s: %v", address, err)
+	for _, address := range []string{address, second} {
+		if u, err := url.Parse(address); err != nil || u.Query().Get("timeUnit") != "MICROSECOND" {
+			t.Errorf("%s: %v", address, err)
+		}
 	}
 }
 
@@ -157,7 +159,7 @@ func TestStreams(t *testing.T) {
 		}
 		c := conductor.New(log)
 		defer c.Close()
-		cfg := Config{Set: set, Member: c.Join("spot"), Log: log, Options: []wscl.Option{wscl.NetDialer(server.Dial)}, url: "ws://exchange"}
+		cfg := Config{Set: set, Member: c.Join("spot"), Log: log, Options: []wscl.Option{wscl.NetDialer(server.Dial)}, url: "ws://exchange/first", second: "ws://exchange/second"}
 		var got []string
 		add := func(what string, e any) {
 			mu.Lock()
@@ -201,6 +203,11 @@ func TestStreams(t *testing.T) {
 			t.Errorf("%d gaps in the log: %s", n, records.String())
 		}
 		asked := server.Asked()
+		for name := range asked {
+			if urls := server.URLs(name); !slices.Equal(urls, []string{"/first", "/second"}) {
+				t.Errorf("%s at %s", name, urls)
+			}
+		}
 		if len(asked) != 6 || len(server.Conns()) != 12 {
 			t.Errorf("asked for %v on %d connections", asked, len(server.Conns()))
 		}

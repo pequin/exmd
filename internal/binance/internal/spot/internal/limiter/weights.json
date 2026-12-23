@@ -37,5 +37,8 @@
   },
   "data-stream": {
     "dial": {"charges": [{"pool": "handshake", "connections": 1}]}
+  },
+  "stream": {
+    "dial": {"charges": [{"pool": "handshake", "connections": 1}]}
   }
 }

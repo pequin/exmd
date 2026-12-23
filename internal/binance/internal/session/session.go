@@ -71,6 +71,10 @@ const (
 	// do it sooner.
 	ahead  = 48
 	spread = 24
+
+	// homeAgain is how long a session stays at the other address after it has
+	// had to leave its own.
+	homeAgain = time.Hour
 )
 
 // Why a connection has ended, besides the errors of wscl.
@@ -109,7 +113,16 @@ type Config struct {
 	// done is called when the new connection is Ready or it has come to
 	// nothing. An error of Permit counts as a failed attempt. nil: go ahead.
 	Permit func(ctx context.Context, replacing bool) (done func(), err error)
+
+	// Other is a second address with the same data. The session goes there when
+	// it does not work at Host: no connection, or one that does not live for a
+	// minute, or see Conn.Elsewhere. After an hour it tries to come back, and
+	// does not let go of the other one before that works. Zero: there is none.
+	Other Address
 }
+
+// Address is a server of the exchange: Host and URL as in Config.
+type Address struct{ Host, URL string }
 
 // Session is a connection that is always there, except for the moments when it
 // is not. It is safe for concurrent use.
@@ -121,11 +134,15 @@ type Session struct {
 	cancel context.CancelFunc
 	work   sync.WaitGroup
 	turn   chan struct{} // held during a call of the owner; those who wait go in order
+
+	mu   sync.Mutex
+	away bool      // the next connection is to be at Other,
+	home time.Time // and from then on not any more
 }
 
 // Open starts to connect and returns at once.
 func Open(cfg Config, owner Owner) *Session {
-	s := &Session{cfg: cfg, owner: owner, log: journal.New(cfg.Log).With(journal.Host, cfg.Host), turn: make(chan struct{}, 1)}
+	s := &Session{cfg: cfg, owner: owner, log: journal.New(cfg.Log), turn: make(chan struct{}, 1)}
 	s.ctx, s.cancel = context.WithCancel(context.Background())
 	s.work.Go(s.run)
 	return s
@@ -145,19 +162,71 @@ func (s *Session) run() {
 	for current != nil {
 		c := current
 		lifetime := time.AfterFunc(time.Until(c.until), func() { c.Replace("lifetime") })
+		var home *time.Timer
+		if c.away {
+			home = time.AfterFunc(time.Until(s.back()), func() { c.Replace("address") })
+		}
 		select {
 		case <-s.ctx.Done():
 			current.end(ErrClosed)
 			current = nil
 		case <-current.over:
-			delay = current.delay(delay)
+			delay = s.after(current, delay)
 			current = s.open(&delay, false)
 		case <-current.old:
-			s.log.Info(journal.Replacing, "why", current.why)
+			c.log.Info(journal.Replacing, "why", current.why)
 			current = s.takeOver(current)
 		}
 		lifetime.Stop()
+		if home != nil {
+			home.Stop()
+		}
 	}
+}
+
+// after is the pause before the next attempt after a connection that has ended.
+func (s *Session) after(c *Conn, before time.Duration) time.Duration {
+	if time.Since(c.opened) >= good {
+		return 0
+	}
+	s.failed(c.away)
+	return longer(before)
+}
+
+// where tells the address of the next attempt.
+func (s *Session) where() (a Address, away bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.away && !time.Now().Before(s.home) {
+		s.away = false
+	}
+	if s.away {
+		return s.cfg.Other, true
+	}
+	return Address{s.cfg.Host, s.cfg.URL}, false
+}
+
+// failed: an address does not work. The next attempt is at the other one.
+func (s *Session) failed(away bool) {
+	s.leave(away, homeAgain)
+}
+
+func (s *Session) leave(away bool, stay time.Duration) {
+	if s.cfg.Other.URL == "" {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.away = !away; s.away {
+		s.home = time.Now().Add(stay)
+	}
+}
+
+// back is when to try to come back from the other address.
+func (s *Session) back() time.Time {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.home
 }
 
 // takeOver opens the next connection and returns it when it is ready. If it
@@ -176,9 +245,9 @@ func (s *Session) takeOver(current *Conn) *Conn {
 				current.end(ErrReplaced)
 				return next
 			}
-			delay = next.delay(delay)
+			delay = s.after(next, delay)
 		case <-next.over:
-			delay = next.delay(delay)
+			delay = s.after(next, delay)
 		case <-s.ctx.Done():
 			next.end(ErrClosed)
 			return current
@@ -213,7 +282,9 @@ func (s *Session) open(delay *time.Duration, replacing bool) *Conn {
 		if *delay > 0 && !s.sleep(*delay/2+rand.N(*delay/2)) {
 			return nil
 		}
-		c, err := s.connect(replacing)
+		at, away := s.where()
+		log := s.log.With(journal.Host, at.Host)
+		c, err := s.connect(at, away, log, replacing)
 		if err == nil {
 			return c
 		}
@@ -230,12 +301,14 @@ func (s *Session) open(delay *time.Duration, replacing bool) *Conn {
 		*delay = longer(*delay)
 		attrs := []any{journal.Err, err, "again", *delay}
 		if e, ok := errors.AsType[*wire.Error](err); ok && e.Limited() {
-			// It is in the log.
+			// It is in the log, and is about us, not about the address.
+			continue
 		} else if ok {
-			s.log.Warn(journal.Refused, append(attrs, journal.Status, e.Status, journal.Code, e.Code, journal.Text, e.Msg)...)
+			log.Warn(journal.Refused, append(attrs, journal.Status, e.Status, journal.Code, e.Code, journal.Text, e.Msg)...)
 		} else {
-			s.log.Warn(journal.NoConnect, attrs...)
+			log.Warn(journal.NoConnect, attrs...)
 		}
+		s.failed(away)
 	}
 }
 
@@ -256,7 +329,7 @@ func (s *Session) sleep(d time.Duration) bool {
 }
 
 // connect makes one attempt.
-func (s *Session) connect(replacing bool) (_ *Conn, err error) {
+func (s *Session) connect(at Address, away bool, log *slog.Logger, replacing bool) (_ *Conn, err error) {
 	done := func() {}
 	if s.cfg.Permit != nil {
 		if done, err = s.cfg.Permit(s.ctx, replacing); err != nil {
@@ -269,14 +342,14 @@ func (s *Session) connect(replacing bool) (_ *Conn, err error) {
 			done()
 		}
 	}()
-	ticket, err := s.cfg.Set.Dial(s.ctx, s.cfg.Host)
+	ticket, err := s.cfg.Set.Dial(s.ctx, at.Host)
 	if err != nil {
 		return nil, err
 	}
 	defer ticket.Lost()
 
 	c := &Conn{
-		session: s, done: done, ws: wscl.New(s.cfg.URL, s.cfg.Options...), socket: s.cfg.Set.Socket(s.cfg.Host),
+		session: s, done: done, away: away, log: log, ws: wscl.New(at.URL, s.cfg.Options...), socket: s.cfg.Set.Socket(at.Host),
 		wake: make(chan struct{}, 1), ready: make(chan struct{}), old: make(chan struct{}), over: make(chan struct{}),
 	}
 	opened := make(chan struct{})
@@ -306,7 +379,7 @@ func (s *Session) connect(replacing bool) (_ *Conn, err error) {
 	c.heard = c.opened
 	life := c.socket.Lifetime
 	c.until = c.opened.Add(life - life/ahead - rand.N(life/spread))
-	s.log.Info(journal.Connected, "took", c.opened.Sub(start))
+	log.Info(journal.Connected, "took", c.opened.Sub(start))
 	c.call(func() { s.owner.Opened(c) })
 	close(opened)
 	s.work.Go(c.wait)

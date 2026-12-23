@@ -131,6 +131,9 @@ func TestStart(t *testing.T) {
 			}
 		}
 		// Streams do not wait for REST.
+		if got, err := v.do(t, SecondStream, "dial", 0, pool.Reply{Status: 101}); err != nil || len(got) != 1 || got[0] != (spent{"spot", "handshake", 1}) {
+			t.Errorf("the second address: %v, %v", got, err)
+		}
 		if got, err := v.do(t, Stream, "dial", 0, pool.Reply{Status: 101}); err != nil || len(got) != 1 || got[0] != (spent{"spot", "handshake", 1}) {
 			t.Errorf("a dial to streams: %v, %v", got, err)
 		}
@@ -162,6 +165,9 @@ func TestSockets(t *testing.T) {
 	}
 	if s := v.Socket(Query); s.Streams != 0 || s.Lifetime != 24*time.Hour {
 		t.Errorf("WS-API: %+v", s)
+	}
+	if a, b := v.Socket(Stream), v.Socket(SecondStream); a.Streams != b.Streams || a.Request != b.Request || a.Load != b.Load || a.Lifetime != b.Lifetime {
+		t.Errorf("%+v, and at the second address %+v", a, b)
 	}
 	if s := v.Socket(Stream); s.Streams != 1024 || s.Lifetime != 24*time.Hour {
 		t.Errorf("streams: %+v", s)

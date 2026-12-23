@@ -6,6 +6,7 @@
   "hosts": {
     "data-api": {"tells": {"weight": "request", "raw": "request"}},
     "ws-api": {"tells": {"weight": "request", "connections": "handshake"}, "socket": {"lifetime": "24h"}},
-    "data-stream": {"socket": {"messages": 5, "every": "1s", "streams": 1024, "request": 2000, "load": 100000, "lifetime": "24h"}}
+    "data-stream": {"socket": {"messages": 5, "every": "1s", "streams": 1024, "request": 2000, "load": 100000, "lifetime": "24h"}},
+    "stream": {"socket": {"messages": 5, "every": "1s", "streams": 1024, "request": 2000, "load": 100000, "lifetime": "24h"}}
   }
 }

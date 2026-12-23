@@ -22,6 +22,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"slices"
 	"strconv"
@@ -39,9 +40,9 @@ import (
 )
 
 const (
-	weights = `{"stream": {"dial": {"charges": [{"pool": "handshake", "connections": 1}]}}}`
+	weights = `{"stream": {"dial": {"charges": [{"pool": "handshake", "connections": 1}]}}, "other": {"dial": {"charges": [{"pool": "handshake", "connections": 1}]}}}`
 	limits  = `{"pools": {"handshake": {"usage": "none", "fixed": true, "parallel": 8, "windows": [{"kind": "connections", "every": "5m", "limit": 300, "sliding": true}]}},
-		"hosts": {"stream": {"socket": {"messages": 5, "every": "1s", "streams": 1024, "request": 2000, "load": 100000, "lifetime": "24h"}}}}`
+		"hosts": {"stream": {"socket": {"messages": 5, "every": "1s", "streams": 1024, "request": 2000, "load": 100000, "lifetime": "24h"}}, "other": {"socket": {"messages": 5, "every": "1s", "streams": 1024, "request": 2000, "load": 100000, "lifetime": "24h"}}}}`
 )
 
 // feed is an owner that takes a stream of numbers, as those of trades. It says
@@ -452,6 +453,163 @@ func TestReplaceFails(t *testing.T) {
 		if l.count("refused") != 1 || l.count(`"cannot connect"`) != 1 || l.count(`"connection lost"`) != 2 || l.count(`"connection lost" host=stream reason="not ready"`) != 1 || l.count(`"connection lost" host=stream reason=broken`) != 1 || l.count("replacing") != 1 {
 			t.Errorf("log: %s", l.b.String())
 		}
+	})
+}
+
+// homes is a server with two addresses, /home and /other, of which either may
+// refuse.
+type homes struct {
+	fake.WebSocket
+	down sync.Map // by the host of the address
+}
+
+func (h *homes) dial(ctx context.Context, network, address string) (net.Conn, error) {
+	host, _, _ := strings.Cut(address, ":")
+	if _, down := h.down.Load(host); down {
+		return nil, errors.New("no route")
+	}
+	return h.Dial(ctx, network, address)
+}
+
+func (h *homes) start(t *testing.T, f *feed) (*Session, *logs) {
+	return startWith(t, &h.WebSocket, f, func(cfg *Config, _ *string) {
+		cfg.URL, cfg.Other = "ws://home/home", Address{"other", "ws://other/other"}
+		cfg.Options = []wscl.Option{wscl.NetDialer(h.dial)}
+	})
+}
+
+// at tells where the connections are that are open.
+func (h *homes) at() string {
+	var all []string
+	for _, c := range h.Conns() {
+		if c.Alive() {
+			all = append(all, c.URL)
+		}
+	}
+	return strings.Join(all, " ")
+}
+
+// TestOther: when an address does not work, the session goes to the other one.
+// Every hour it tries to come back, and nothing is missing meanwhile.
+func TestOther(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := &homes{}
+		defer numbers(&h.WebSocket, time.Second)()
+		f := &feed{}
+		s, l := h.start(t, f)
+		defer s.Close()
+		want := func(when, at string, connections int) {
+			t.Helper()
+			if got, n := h.at(), len(h.Conns()); got != at || n != connections {
+				t.Errorf("%s: at %q, %d connections, want %q, %d", when, got, n, at, connections)
+			}
+		}
+		time.Sleep(10 * time.Minute)
+		want("at first", "/home", 1)
+		h.down.Store("home", true)
+		h.Last().Break()
+		time.Sleep(5 * time.Second)
+		want("home is down", "/other", 2)
+		if l.count(`"cannot connect" host=stream`) != 1 || l.count("connected host=other") != 1 {
+			t.Errorf("the log: %s", l.b.String())
+		}
+		f.see(func() { f.gaps = 0 })
+		time.Sleep(59 * time.Minute)
+		want("within an hour", "/other", 2)
+		time.Sleep(2 * time.Minute)
+		want("still down", "/other", 3)
+		h.down.Delete("home")
+		time.Sleep(time.Hour)
+		want("up again", "/home", 4)
+		time.Sleep(15 * time.Hour)
+		want("and stays", "/home", 4)
+
+		// Both are down, and then the other one only.
+		h.down.Store("home", true)
+		h.down.Store("other", true)
+		h.Last().Break()
+		time.Sleep(10 * time.Minute)
+		want("both are down", "", 4)
+		h.down.Delete("home")
+		time.Sleep(time.Minute)
+		want("home is back", "/home", 5)
+		f.see(func() {
+			if f.gaps != 1 {
+				t.Errorf("%d gaps, want that of both", f.gaps)
+			}
+		})
+	})
+}
+
+// TestOtherYoung: an address that lets us in and does not keep us does not work
+// either.
+func TestOtherYoung(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := &homes{}
+		defer numbers(&h.WebSocket, time.Second)()
+		answer := h.Message
+		h.Message = func(c *fake.Conn, msg []byte) {
+			if c.URL == "/home" {
+				c.Shut(1001)
+				return
+			}
+			answer(c, msg)
+		}
+		f := &feed{}
+		s, _ := h.start(t, f)
+		defer s.Close()
+		time.Sleep(time.Minute)
+		if h.at() != "/other" || len(h.Conns()) != 2 {
+			t.Errorf("at %q after %d connections", h.at(), len(h.Conns()))
+		}
+		time.Sleep(time.Hour)
+		if h.at() != "/other" || len(h.Conns()) != 4 {
+			t.Errorf("an hour later at %q after %d connections", h.at(), len(h.Conns()))
+		}
+		f.see(func() {
+			if f.gaps > 0 {
+				t.Errorf("%d gaps", f.gaps)
+			}
+		})
+	})
+}
+
+// TestElsewhere: the owner does not want an address. It is not tried again
+// before the connection to the other one has lived its life.
+func TestElsewhere(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		h := &homes{}
+		defer numbers(&h.WebSocket, time.Second)()
+		f := &feed{}
+		s, l := h.start(t, f)
+		defer s.Close()
+		time.Sleep(time.Minute)
+		f.conn(0).Elsewhere("mute")
+		time.Sleep(time.Minute)
+		if h.at() != "/other" || l.count("replacing host=stream why=mute") != 1 {
+			t.Errorf("at %q: %s", h.at(), l.b.String())
+		}
+		time.Sleep(22 * time.Hour)
+		if h.at() != "/other" || len(h.Conns()) != 2 {
+			t.Errorf("at %q after %d connections", h.at(), len(h.Conns()))
+		}
+		time.Sleep(3 * time.Hour)
+		if h.at() != "/home" {
+			t.Errorf("a day later at %q", h.at())
+		}
+		// From the other one back home, though it is not time yet.
+		f.conn(len(h.Conns()) - 1).Elsewhere("mute")
+		time.Sleep(time.Minute)
+		f.conn(len(h.Conns()) - 1).Elsewhere("mute")
+		time.Sleep(time.Minute)
+		if h.at() != "/home" {
+			t.Errorf("there and back: %q", h.at())
+		}
+		f.see(func() {
+			if f.gaps > 0 {
+				t.Errorf("%d gaps", f.gaps)
+			}
+		})
 	})
 }
 

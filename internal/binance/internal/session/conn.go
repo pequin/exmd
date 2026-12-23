@@ -16,6 +16,7 @@ package session
 
 import (
 	"errors"
+	"log/slog"
 	"sync"
 	"time"
 
@@ -32,6 +33,8 @@ type Conn struct {
 	done    func() // of Permit
 	ws      *wscl.WebSocket
 	socket  *pool.Socket
+	away    bool // it is at the other address
+	log     *slog.Logger
 	opened  time.Time
 	until   time.Time // when to replace it
 
@@ -113,6 +116,14 @@ func (c *Conn) Replace(why string) {
 	}
 }
 
+// Elsewhere is Replace by a connection to the other address, if there is one,
+// because this one does not bring what it should. For the time that a
+// connection may live, this address is not used any more unless the other fails.
+func (c *Conn) Elsewhere(why string) {
+	c.session.leave(c.away, c.socket.Lifetime)
+	c.Replace(why)
+}
+
 // Fail ends the connection now, because it is of no use. Another one is opened.
 func (c *Conn) Fail(err error) {
 	c.because(err)
@@ -133,14 +144,6 @@ func (c *Conn) end(err error) {
 	c.because(err)
 	_ = c.ws.Disconnect()
 	<-c.over
-}
-
-// delay is the pause before the next attempt after this connection.
-func (c *Conn) delay(before time.Duration) time.Duration {
-	if time.Since(c.opened) >= good {
-		return 0
-	}
-	return longer(before)
 }
 
 // call calls the owner, one call at a time over all connections. As long as it
@@ -195,7 +198,7 @@ func (c *Conn) wait() {
 	}
 	c.mu.Unlock()
 	if err != ErrReplaced && err != ErrClosed {
-		c.session.log.Warn(journal.Lost, journal.Reason, reasonOf(err), journal.Err, err, "lived", time.Since(c.opened))
+		c.log.Warn(journal.Lost, journal.Reason, reasonOf(err), journal.Err, err, "lived", time.Since(c.opened))
 	}
 	c.call(func() { c.session.owner.Closed(c, err) })
 	c.done()

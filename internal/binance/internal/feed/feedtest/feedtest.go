@@ -23,6 +23,7 @@ import (
 	"maps"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -149,14 +150,14 @@ type Exchange struct {
 
 	mu    sync.Mutex
 	asked map[string]int
-	urls  map[string]string
+	urls  map[string][]string
 }
 
 // NewExchange makes one. events returns what to send when a stream is asked for
 // the n-th time, from 0 on; nothing is a mistake. That a connection carries more
 // than one type of streams is another.
 func NewExchange(t *testing.T, events func(stream string, n int) []string) *Exchange {
-	x := &Exchange{t: t, events: events, asked: map[string]int{}, urls: map[string]string{}}
+	x := &Exchange{t: t, events: events, asked: map[string]int{}, urls: map[string][]string{}}
 	mixed := map[*fake.Conn]string{} // what a connection carries
 	x.Message = func(c *fake.Conn, msg []byte) {
 		var q struct {
@@ -187,7 +188,7 @@ func NewExchange(t *testing.T, events func(stream string, n int) []string) *Exch
 				t.Errorf("a stream %q", name)
 			}
 			x.asked[name]++
-			x.urls[name] = c.URL
+			x.urls[name] = append(x.urls[name], c.URL)
 			for _, event := range list {
 				c.Send(fmt.Sprintf(`{"stream":%q,"data":%s}`, name, event))
 			}
@@ -203,9 +204,9 @@ func (x *Exchange) Asked() map[string]int {
 	return maps.Clone(x.asked)
 }
 
-// URL returns where a stream was asked for.
-func (x *Exchange) URL(stream string) string {
+// URLs returns where a stream was asked for, every time.
+func (x *Exchange) URLs(stream string) []string {
 	x.mu.Lock()
 	defer x.mu.Unlock()
-	return x.urls[stream]
+	return slices.Clone(x.urls[stream])
 }

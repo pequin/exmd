@@ -63,6 +63,7 @@ const (
 	NotMoved   = "move failed"       // WARN: it is not, and stays where it was
 	Dropped    = "move dropped"      // INFO: a move that had failed is not needed any more
 	Overdue    = "action overdue"    // WARN: somebody has not told the conductor that it is done
+	Mute       = "mute stream"       // WARN: one address of the exchange does not send a stream, and the other does
 	Resent     = "subscribed again"  // WARN: the exchange had lost a subscription
 	Restarted  = "numbers restarted" // WARN: the exchange has started to number the events of a stream anew
 	Split      = "socket split"      // WARN: a connection has shown that it can carry only so many streams

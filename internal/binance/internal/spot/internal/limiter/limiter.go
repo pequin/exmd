@@ -30,9 +30,10 @@ import (
 
 // Hosts, as the files call them.
 const (
-	REST   = "data-api"    // data-api.binance.vision
-	Query  = "ws-api"      // ws-api.binance.com
-	Stream = "data-stream" // data-stream.binance.vision
+	REST         = "data-api"    // data-api.binance.vision
+	Query        = "ws-api"      // ws-api.binance.com
+	Stream       = "data-stream" // data-stream.binance.vision
+	SecondStream = "stream"      // stream.binance.com, the same streams
 )
 
 var (

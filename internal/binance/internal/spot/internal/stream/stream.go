@@ -27,6 +27,7 @@ import (
 
 	"github.com/pequin/exmd/internal/binance/internal/feed"
 	"github.com/pequin/exmd/internal/binance/internal/pool"
+	"github.com/pequin/exmd/internal/binance/internal/session"
 	"github.com/pequin/exmd/internal/binance/internal/spot/internal/limiter"
 	"github.com/pequin/exmd/internal/binance/internal/wire"
 	"github.com/pequin/exmd/internal/conductor"
@@ -34,7 +35,10 @@ import (
 )
 
 // The times of Spot come in microseconds if asked for.
-const address = "wss://data-stream.binance.vision/stream?timeUnit=MICROSECOND"
+const (
+	address = "wss://data-stream.binance.vision/stream?timeUnit=MICROSECOND"
+	second  = "wss://stream.binance.com/stream?timeUnit=MICROSECOND" // of the second copies
+)
 
 // Config is what all streams of Spot share.
 type Config struct {
@@ -43,15 +47,15 @@ type Config struct {
 	Log     *slog.Logger      // nil: slog.Default
 	Options []wscl.Option     // a proxy, TLS
 
-	url string // of a test
+	url, second string // of a test
 }
 
 func open[E any](cfg Config, kind feed.Kind[E], emit func(e *E), gap func(g market.Gap)) *feed.Feed[E] {
 	if cfg.url == "" {
-		cfg.url = address
+		cfg.url, cfg.second = address, second
 	}
 	return feed.Open(feed.Config{
-		Host: limiter.Stream, URL: cfg.url, Set: cfg.Set, Member: cfg.Member, Log: cfg.Log, Options: cfg.Options,
+		Host: limiter.Stream, URL: cfg.url, Second: session.Address{Host: limiter.SecondStream, URL: cfg.second}, Set: cfg.Set, Member: cfg.Member, Log: cfg.Log, Options: cfg.Options,
 	}, kind, emit, gap)
 }
 
