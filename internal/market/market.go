@@ -135,7 +135,9 @@ type Book struct {
 	Bids, Asks []Level
 }
 
-// Ticker is what has happened to a symbol in the last 24 hours.
+// Ticker is what has happened to a symbol in the last 24 hours. Volume is in
+// the units of the sizes of its trades and QuoteVolume in the other currency; on
+// COIN-M futures those are contracts and coins.
 type Ticker struct {
 	Symbol              string
 	Last                dnum.Decimal // the price now
@@ -193,12 +195,19 @@ type Assets struct {
 	List  []Asset
 }
 
-// Index is an index that a contract is about, and what it is made of.
+// Index is an index that a contract is about, and what it is made of if the
+// stream tells that.
 type Index struct {
 	Symbol string
 	Price  dnum.Decimal
 	Parts  []Part
 	Event  stamp.Time
+}
+
+// Indexes is the prices of many indexes at one moment.
+type Indexes struct {
+	Event stamp.Time
+	List  []Index
 }
 
 // Part is a part of an Index: a price of Base in Quote.

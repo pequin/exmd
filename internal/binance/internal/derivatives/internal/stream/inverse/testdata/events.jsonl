@@ -1,0 +1,11 @@
+{"stream":"btcusd_perp@trade","data":{"e":"trade","E":1798049311965,"T":1798049311965,"s":"BTCUSD_PERP","t":1175989039,"p":"46825.7","q":"1","X":"MARKET","m":true,"st":2}}
+{"stream":"btcusd_perp@trade","data":{"e":"trade","E":1798049311965,"T":1798049311965,"s":"BTCUSD_PERP","t":1175989040,"p":"46825.7","q":"1","X":"MARKET","m":true,"st":2}}
+{"stream":"ethusd_perp@aggTrade","data":{"e":"aggTrade","E":1798049314909,"a":550632795,"s":"ETHUSD_PERP","p":"1511.46","q":"7","f":1260745949,"l":1260745950,"T":1798049314759,"m":true,"st":2}}
+{"stream":"btcusd_perp@depth@0ms","data":{"e":"depthUpdate","E":1798049309473,"T":1798049309464,"s":"BTCUSD_PERP","ps":"BTCUSD","U":12529411976574,"u":12529411978399,"pu":12529411973463,"b":[["42144.5","1"],["46810.2","274"]],"a":[["46834.6","0"],["46844.9","0"]],"st":2}}
+{"stream":"btcusd_270326@depth@100ms","data":{"e":"depthUpdate","E":1798049311607,"T":1798049311508,"s":"BTCUSD_270326","ps":"BTCUSD","U":12529412143176,"u":12529412143668,"pu":12529412121773,"b":[["46298.4","0"]],"a":[["48095.7","960"]],"st":2}}
+{"stream":"btcusd_perp@bookTicker","data":{"e":"bookTicker","u":12529412158136,"s":"BTCUSD_PERP","ps":"BTCUSD","b":"46827.3","B":"467","a":"46827.4","A":"667","T":1798049311677,"E":1798049311677,"st":2}}
+{"stream":"btcusd_perp@markPrice@1s","data":{"e":"markPriceUpdate","E":1798049310000,"s":"BTCUSD_PERP","p":"46827.55684474","ap":"46827.55684474","P":"46898.58964919","i":"46846.49367074","r":"0.00006722","T":1798070400000,"st":2}}
+{"stream":"btcusd_270326@markPrice@1s","data":{"e":"markPriceUpdate","E":1798049310000,"s":"BTCUSD_270326","p":"47251.91851141","ap":"47251.91851141","P":"46898.58964919","i":"46846.49367074","r":"0.00000000","T":0,"st":2}}
+{"stream":"btcusd@indexPrice","data":{"E":1798049311000,"s":"BTCUSD","p":"46846.58535154","e":"IndexUpdate"}}
+{"stream":"btcusd_perp@miniTicker","data":{"e":"24hrMiniTicker","E":1798049311965,"s":"BTCUSD_PERP","ps":"BTCUSD","c":"46825.7","o":"44979.0","h":"49515.0","l":"44926.7","v":"8524765","q":"18022.9","st":2}}
+{"stream":"xrpusd_perp@forceOrder","data":{"e":"forceOrder","E":1798050580225,"o":{"s":"XRPUSD_PERP","S":"BUY","o":"LIMIT","f":"IOC","q":"57","p":"0.7783","ap":"0.7707","X":"FILLED","l":"56","z":"57","T":1798050579220,"ps":"XRPUSD","st":2}}}

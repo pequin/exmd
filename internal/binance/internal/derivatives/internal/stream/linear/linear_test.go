@@ -30,6 +30,7 @@ import (
 	"github.com/pequin/wscl"
 
 	"github.com/pequin/exmd/internal/binance/internal/derivatives/internal/limiter"
+	"github.com/pequin/exmd/internal/binance/internal/derivatives/internal/stream/internal/futures"
 	"github.com/pequin/exmd/internal/binance/internal/feed"
 	"github.com/pequin/exmd/internal/binance/internal/feed/feedtest"
 	"github.com/pequin/exmd/internal/binance/internal/pool"
@@ -39,7 +40,7 @@ import (
 	"github.com/pequin/exmd/internal/stamp"
 )
 
-func ms(n int64) stamp.Time { return stamp.Time(n * milli) }
+func ms(n int64) stamp.Time { return stamp.Time(n * futures.Milli) }
 
 // samples returns events of every type as the exchange sent them on 2026-12-23,
 // save !contractInfo, which is the example of the documentation.
@@ -50,7 +51,7 @@ func samples(t testing.TB) map[string][]string {
 	return all
 }
 
-var plain = trades(slog.New(slog.DiscardHandler))
+var plain = futures.Trades(slog.New(slog.DiscardHandler))
 
 func TestRead(t *testing.T) {
 	all := samples(t)
@@ -68,40 +69,40 @@ func TestRead(t *testing.T) {
 		Symbol: "STRKUSDT", ID: 362167025, Price: num("0"), Size: num("0"), Taker: market.Buy, Kind: market.None,
 		Time: ms(1798046489808), Event: ms(1798046489808),
 	}, feed.Order{First: 362167025, Last: 362167025})
-	feedtest.Check(t, aggTrades, "xauusdt@aggTrade", "XAUUSDT", all["xauusdt@aggTrade"][0], market.AggTrade{
+	feedtest.Check(t, futures.AggTrades(true), "xauusdt@aggTrade", "XAUUSDT", all["xauusdt@aggTrade"][0], market.AggTrade{
 		Symbol: "XAUUSDT", ID: 128260377, First: 298583117, Last: 298583126, Price: num("3607.14"), Size: num("0.729"), Shown: num("0.729"),
 		Taker: market.Sell, Time: ms(1798046455306), Event: ms(1798046455307),
 	}, feed.Order{First: 128260377, Last: 128260377})
-	feedtest.Check(t, diffs("@depth@0ms"), "xauusdt@depth@0ms", "XAUUSDT", all["xauusdt@depth@0ms"][0], market.Diff{
+	feedtest.Check(t, futures.Diffs("@depth@0ms"), "xauusdt@depth@0ms", "XAUUSDT", all["xauusdt@depth@0ms"][0], market.Diff{
 		Symbol: "XAUUSDT", First: 12529078333598, Last: 12529078333990, Prev: 12529078327111,
 		Bids: levels("3607.11", "0.014", "3607.13", "0.050"), Asks: nil,
 		Time: ms(1798046452722), Event: ms(1798046452741),
 	}, feed.Order{First: 12529078333598, Last: 12529078333990, Prev: 12529078327111})
-	feedtest.Check(t, diffs("@depth@100ms"), "xauusdt@depth@100ms", "XAUUSDT", all["xauusdt@depth@100ms"][0], market.Diff{
+	feedtest.Check(t, futures.Diffs("@depth@100ms"), "xauusdt@depth@100ms", "XAUUSDT", all["xauusdt@depth@100ms"][0], market.Diff{
 		Symbol: "XAUUSDT", First: 12529078333598, Last: 12529078338471, Prev: 12529078327111,
 		Bids: levels("3578.51", "0.000", "3606.62", "0.380"), Asks: levels("3607.42", "0.007", "3607.43", "0.111"),
 		Time: ms(1798046452802), Event: ms(1798046452815),
 	}, feed.Order{First: 12529078333598, Last: 12529078338471, Prev: 12529078327111})
-	feedtest.Check(t, diffs("@rpiDepth@500ms"), "xauusdt@rpiDepth@500ms", "XAUUSDT", all["xauusdt@rpiDepth@500ms"][0], market.Diff{
+	feedtest.Check(t, futures.Diffs("@rpiDepth@500ms"), "xauusdt@rpiDepth@500ms", "XAUUSDT", all["xauusdt@rpiDepth@500ms"][0], market.Diff{
 		Symbol: "XAUUSDT", First: 12529078310466, Last: 12529078342301, Prev: 12529078301796,
 		Bids: levels("3553.02", "0.000", "3556.79", "14.040"), Asks: levels("3607.32", "0.000", "3607.38", "81.803"),
 		Time: ms(1798046452892), Event: ms(1798046452907),
 	}, feed.Order{First: 12529078310466, Last: 12529078342301, Prev: 12529078301796})
-	feedtest.Check(t, quotes, "xauusdt@bookTicker", "XAUUSDT", all["xauusdt@bookTicker"][0], market.Quote{
+	feedtest.Check(t, futures.Quotes, "xauusdt@bookTicker", "XAUUSDT", all["xauusdt@bookTicker"][0], market.Quote{
 		Symbol: "XAUUSDT", ID: 12529078336278, Bid: levels("3607.37", "50.907")[0], Ask: levels("3607.38", "80.803")[0],
 		Time: ms(1798046452767), Event: ms(1798046452767),
 	}, feed.Order{First: 12529078336278, Last: 12529078336278})
-	feedtest.Check(t, liquidations, "fraxusdt@forceOrder", "FRAXUSDT", all["fraxusdt@forceOrder"][0], market.Liquidation{
+	feedtest.Check(t, futures.Liquidations, "fraxusdt@forceOrder", "FRAXUSDT", all["fraxusdt@forceOrder"][0], market.Liquidation{
 		Symbol: "FRAXUSDT", Side: market.Buy, Price: num("0.3358000"), Average: num("0.3308096"), Size: num("3825"),
 		Time: ms(1798046460219), Event: ms(1798046461223),
-	}, feed.Order{First: 1798046461223 * milli, Last: 1798046461223 * milli})
+	}, feed.Order{First: 1798046461223 * futures.Milli, Last: 1798046461223 * futures.Milli})
 	feedtest.Check(t, indexes, "btcdomusdt@compositeIndex", "BTCDOMUSDT", all["btcdomusdt@compositeIndex"][0], market.Index{
 		Symbol: "BTCDOMUSDT", Price: num("5233.30963198"), Event: ms(1798046456000),
 		Parts: []market.Part{
 			{Base: "BTC", Quote: "ADA", Quantity: num("0.00017142"), Weight: num("0.01175100"), Price: num("373531.65892851")},
 			{Base: "BTC", Quote: "ARB", Quantity: num("0.00002209"), Weight: num("0.00186900"), Price: num("447140.64805231")},
 		},
-	}, feed.Order{First: 1798046456000 * milli, Last: 1798046456000 * milli})
+	}, feed.Order{First: 1798046456000 * futures.Milli, Last: 1798046456000 * futures.Milli})
 
 	// Two lists a second, and what belongs to COIN-M is left out.
 	feedtest.Check(t, marks, "!markPrice@arr@1s", "", all["!markPrice@arr@1s"][0], market.Marks{Event: ms(1798046455823), List: []market.Mark{{
@@ -110,33 +111,37 @@ func TestRead(t *testing.T) {
 	}, {
 		Symbol: "XAGUSDT", Price: num("41.70000000"), Settle: num("41.58186597"), Index: num("41.68423100"),
 		Funding: num("0.00005686"), NextFunding: ms(1798056000000), Event: ms(1798046455823),
-	}}}, feed.Order{First: 1798046455823 * milli, Last: 1798046455823 * milli, Lane: "XAUUSDT"})
+	}}}, feed.Order{First: 1798046455823 * futures.Milli, Last: 1798046455823 * futures.Milli, Lane: "XAUUSDT"})
 	feedtest.Check(t, marks, "!markPrice@arr@1s", "", all["!markPrice@arr@1s"][1], market.Marks{Event: ms(1798046456000), List: []market.Mark{{
 		Symbol: "BTCUSDT", Price: num("46867.52123913"), Settle: num("46847.61568469"), Index: num("46883.76108696"),
 		Funding: num("0.00010000"), NextFunding: ms(1798070400000), Event: ms(1798046456000),
 	}, {
 		Symbol: "BTCUSDT_261225", Price: num("46910.52105072"), Settle: num("46847.61568469"), Index: num("46883.76108696"),
 		Funding: num("0.00000000"), Event: ms(1798046456000),
-	}}}, feed.Order{First: 1798046456000 * milli, Last: 1798046456000 * milli, Lane: "BTCUSDT"})
+	}}}, feed.Order{First: 1798046456000 * futures.Milli, Last: 1798046456000 * futures.Milli, Lane: "BTCUSDT"})
 	feedtest.Check(t, tickers, "!miniTicker@arr", "", all["!miniTicker@arr"][0], market.Tickers{Event: ms(1798027810934), List: []market.Ticker{{
 		Symbol: "SPCXUSDT", Last: num("152.77000"), Open: num("152.10000"), High: num("153.44000"), Low: num("147.12000"),
 		Volume: num("1775880.19"), QuoteVolume: num("267545961.57410"), Event: ms(1798027810516),
 	}, {
 		Symbol: "IOTXUSDT", Last: num("0.0025940"), Open: num("0.0026830"), High: num("0.0027340"), Low: num("0.0025450"),
 		Volume: num("1832750393"), QuoteVolume: num("4828382.3151530"), Event: ms(1798027810934),
-	}}}, feed.Order{First: 1798027810934 * milli, Last: 1798027810934 * milli})
+	}}}, feed.Order{First: 1798027810934 * futures.Milli, Last: 1798027810934 * futures.Milli})
 
+	feedtest.Check(t, indexPrices, "!indexPrice@arr", "", all["!indexPrice@arr"][0], market.Indexes{Event: ms(1798049313000), List: []market.Index{
+		{Symbol: "ACHUSDC", Price: num("0.00287726"), Event: ms(1798049313000)},
+		{Symbol: "ZENUSDC", Price: num("3.23133477"), Event: ms(1798049313000)},
+	}}, feed.Order{First: 1798049313000 * futures.Milli, Last: 1798049313000 * futures.Milli, Lane: "ACHUSDC"})
 	feedtest.Check(t, assets, "!assetIndex@arr", "", all["!assetIndex@arr"][0], market.Assets{Event: ms(1798046456000), List: []market.Asset{{
 		Symbol: "USDTUSD", Index: num("0.99879479"), Bid: num("0.99869491"), Ask: num("0.99889467"), AutoBid: num("0.99869491"), AutoAsk: num("0.99889467"),
 	}, {
 		Symbol: "XRPUSD", Index: num("0.76223708"), Bid: num("0.68601338"), Ask: num("0.83846079"), AutoBid: num("0.72412523"), AutoAsk: num("0.80034894"),
-	}}}, feed.Order{First: 1798046456000 * milli, Last: 1798046456000 * milli})
+	}}}, feed.Order{First: 1798046456000 * futures.Milli, Last: 1798046456000 * futures.Milli})
 	feedtest.Check(t, sessions, "tradingSession", "", all["tradingSession"][1], market.Session{
 		Market: "TW_EquityUpdate", State: "NO_TRADING", Begin: ms(1798003500000), End: ms(1798074000000), Event: ms(1798046455290),
-	}, feed.Order{First: 1798046455290 * milli, Last: 1798046455290 * milli, Lane: "TW_EquityUpdate"})
-	feedtest.Check(t, contracts, "!contractInfo", "", all["!contractInfo"][0], market.Contract{
+	}, feed.Order{First: 1798046455290 * futures.Milli, Last: 1798046455290 * futures.Milli, Lane: "TW_EquityUpdate"})
+	feedtest.Check(t, futures.Contracts, "!contractInfo", "", all["!contractInfo"][0], market.Contract{
 		Symbol: "IOTAUSDT", Event: ms(1669356423908),
-	}, feed.Order{First: 1669356423908 * milli, Last: 1669356423908 * milli, Lane: "IOTAUSDT"})
+	}, feed.Order{First: 1669356423908 * futures.Milli, Last: 1669356423908 * futures.Milli, Lane: "IOTAUSDT"})
 }
 
 // TestTradeKind: a kind that nobody has heard of is a trade all the same, and
@@ -144,7 +149,7 @@ func TestRead(t *testing.T) {
 func TestTradeKind(t *testing.T) {
 	text := samples(t)["adausdt@trade"][0]
 	var records bytes.Buffer
-	kind := trades(slog.New(slog.NewTextHandler(&records, nil)))
+	kind := futures.Trades(slog.New(slog.NewTextHandler(&records, nil)))
 	for x, want := range map[string]market.TradeKind{
 		"MARKET": market.Regular, "RPI": market.Retail, "INSURANCE_FUND": market.Insurance, "ADL": market.ADL, "NA": market.Other, "NEW": market.Other,
 	} {
@@ -172,7 +177,7 @@ func TestSides(t *testing.T) {
 	}
 	var l market.Liquidation
 	r.Reset([]byte(strings.Replace(all["fraxusdt@forceOrder"][0], `"BUY"`, `"SELL"`, 1)))
-	liquidations.Read(&r, "FRAXUSDT", &l)
+	futures.Liquidations.Read(&r, "FRAXUSDT", &l)
 	if err := r.End(); err != nil || l.Side != market.Sell {
 		t.Errorf("%v, %v: a long position", l.Side, err)
 	}
@@ -188,10 +193,16 @@ func TestNothingOurs(t *testing.T) {
 	if o := marks.Order(&m); r.End() != nil || !o.Void {
 		t.Errorf("%+v", o)
 	}
+	var x market.Indexes
+	r.Reset([]byte("[]"))
+	indexPrices.Read(&r, "", &x)
+	if o := indexPrices.Order(&x); r.End() != nil || !o.Void {
+		t.Errorf("%+v", o)
+	}
 	var k market.Tickers
 	r.Reset([]byte(strings.ReplaceAll(all["!miniTicker@arr"][0], `"st":1`, `"st":2`)))
 	tickers.Read(&r, "", &k)
-	if o := tickers.Order(&k); r.End() != nil || !o.Void || o.Last != 1798027810934*milli {
+	if o := tickers.Order(&k); r.End() != nil || !o.Void || o.Last != 1798027810934*futures.Milli {
 		t.Errorf("%+v", o)
 	}
 }
@@ -199,25 +210,26 @@ func TestNothingOurs(t *testing.T) {
 func TestMissing(t *testing.T) {
 	all := samples(t)
 	feedtest.Missing(t, plain, all["adausdt@trade"][0], "E", "T", "t", "p", "q", "X", "m")
-	feedtest.Missing(t, aggTrades, all["xauusdt@aggTrade"][0], "E", "a", "p", "q", "nq", "f", "l", "T", "m")
-	feedtest.Missing(t, diffs("@depth@0ms"), all["xauusdt@depth@0ms"][0], "E", "T", "U", "u", "pu", "b", "a")
-	feedtest.Missing(t, quotes, all["xauusdt@bookTicker"][0], "u", "b", "B", "a", "A", "T", "E")
-	feedtest.Missing(t, liquidations, all["fraxusdt@forceOrder"][0], "E", "o", "S", "p", "ap", "z", "T")
+	feedtest.Missing(t, futures.AggTrades(true), all["xauusdt@aggTrade"][0], "E", "a", "p", "q", "nq", "f", "l", "T", "m")
+	feedtest.Missing(t, futures.Diffs("@depth@0ms"), all["xauusdt@depth@0ms"][0], "E", "T", "U", "u", "pu", "b", "a")
+	feedtest.Missing(t, futures.Quotes, all["xauusdt@bookTicker"][0], "u", "b", "B", "a", "A", "T", "E")
+	feedtest.Missing(t, futures.Liquidations, all["fraxusdt@forceOrder"][0], "E", "o", "S", "p", "ap", "z", "T")
 	feedtest.Missing(t, indexes, all["btcdomusdt@compositeIndex"][0], "E", "p", "c", "b", "q", "w", "W", "i")
 	feedtest.Missing(t, marks, all["!markPrice@arr@1s"][0], "E", "s", "p", "P", "i", "r", "T", "st")
 	feedtest.Missing(t, tickers, all["!miniTicker@arr"][0], "E", "s", "c", "o", "h", "l", "v", "q", "st")
+	feedtest.Missing(t, indexPrices, all["!indexPrice@arr"][0], "E", "s", "p")
 	feedtest.Missing(t, assets, all["!assetIndex@arr"][0], "E", "s", "i", "B", "A", "Q", "G")
 	feedtest.Missing(t, sessions, all["tradingSession"][0], "e", "E", "t", "T", "S")
-	feedtest.Missing(t, contracts, all["!contractInfo"][0], "E", "s")
+	feedtest.Missing(t, futures.Contracts, all["!contractInfo"][0], "E", "s")
 }
 
 func TestNoAllocations(t *testing.T) {
 	all := samples(t)
 	feedtest.Fast(t, plain, all["adausdt@trade"][0])
-	feedtest.Fast(t, aggTrades, all["xauusdt@aggTrade"][0])
-	feedtest.Fast(t, diffs("@depth@0ms"), all["xauusdt@depth@0ms"][0])
-	feedtest.Fast(t, quotes, all["xauusdt@bookTicker"][0])
-	feedtest.Fast(t, liquidations, all["fraxusdt@forceOrder"][0])
+	feedtest.Fast(t, futures.AggTrades(true), all["xauusdt@aggTrade"][0])
+	feedtest.Fast(t, futures.Diffs("@depth@0ms"), all["xauusdt@depth@0ms"][0])
+	feedtest.Fast(t, futures.Quotes, all["xauusdt@bookTicker"][0])
+	feedtest.Fast(t, futures.Liquidations, all["fraxusdt@forceOrder"][0])
 }
 
 // TestStreams: all types together, from the function that opens them to the
@@ -240,6 +252,7 @@ func TestStreams(t *testing.T) {
 			strings.NewReplacer("12529078327111", "12529078333990", "12529078333598", "12529078333995", "12529078333990", "12529078334000").Replace(first),
 			strings.NewReplacer("12529078327111", "12529078334010", "12529078333598", "12529078334015", "12529078333990", "12529078334020").Replace(first),
 		}
+		all["xauusdt@aggTrade"][0] = strings.Replace(all["xauusdt@aggTrade"][0], `"nq":"0.729"`, `"nq":"0.7"`, 1)
 		// Two liquidations in a row, and three lists of which the second is the
 		// first as another server would send it.
 		force := all["fraxusdt@forceOrder"][0]
@@ -251,6 +264,8 @@ func TestStreams(t *testing.T) {
 			switch {
 			case n == 0:
 				return list
+			case name == "!indexPrice@arr": // the same, and from the middle of a second on
+				return list[1:]
 			case name == "tradingSession":
 				list = slices.Clone(list[7:])
 				slices.Reverse(list)
@@ -271,7 +286,7 @@ func TestStreams(t *testing.T) {
 		}
 		c := conductor.New(log)
 		defer c.Close()
-		cfg := Config{Set: set, Member: c.Join("linear"), Log: log, Options: []wscl.Option{wscl.NetDialer(server.Dial)}, url: "ws://exchange"}
+		cfg := Config{Set: set, Member: c.Join("linear"), Log: log, Options: []wscl.Option{wscl.NetDialer(server.Dial)}, url: "ws://exchange", second: "ws://exchange/second"}
 
 		var mu sync.Mutex
 		got := map[string][]string{}
@@ -292,7 +307,7 @@ func TestStreams(t *testing.T) {
 		}
 		a := Trades(cfg, func(e *market.Trade) { add("trade "+e.Symbol, e.ID, e.Kind) }, lost("trade"))
 		symbol(a.Add, a.Close, "ADAUSDT", "MVLLUSDT", "STRKUSDT")
-		b := AggTrades(cfg, func(e *market.AggTrade) { add("agg", e.ID) }, lost("agg"))
+		b := AggTrades(cfg, func(e *market.AggTrade) { add("agg", e.ID, e.Shown) }, lost("agg"))
 		symbol(b.Add, b.Close, "XAUUSDT")
 		d := Diffs(cfg, func(e *market.Diff) { add("diff", e.Last) }, lost("diff"))
 		symbol(d.Add, d.Close, "XAUUSDT")
@@ -309,6 +324,7 @@ func TestStreams(t *testing.T) {
 		stops = append(stops,
 			Marks(cfg, func(e *market.Marks) { add("marks", e.List[0].Symbol, len(e.List)) }).Close,
 			Tickers(cfg, func(e *market.Tickers) { add("tickers", e.Event, len(e.List)) }).Close,
+			IndexPrices(cfg, func(e *market.Indexes) { add("prices", e.List[0].Symbol, e.Event, len(e.List)) }).Close,
 			Assets(cfg, func(e *market.Assets) { add("assets", e.Event) }).Close,
 			Sessions(cfg, func(e *market.Session) { add("sessions", e.Market, e.Event) }).Close,
 			Contracts(cfg, func(e *market.Contract) { add("contracts", e.Symbol) }, lost("contracts")).Close,
@@ -320,7 +336,7 @@ func TestStreams(t *testing.T) {
 
 		session := func(ms int64) (all []string) {
 			for _, m := range []string{"Commodity", "TW_Equity", "Equity", "FX", "KR_Equity", "CN_Equity", "HK_Equity"} {
-				all = append(all, fmt.Sprint(m, "Update ", ms*milli))
+				all = append(all, fmt.Sprint(m, "Update ", ms*futures.Milli))
 			}
 			return all
 		}
@@ -328,7 +344,7 @@ func TestStreams(t *testing.T) {
 			"trade ADAUSDT":  {"1970150907 regular"},
 			"trade MVLLUSDT": {"31814454 retail"},
 			"trade STRKUSDT": {"362167024 regular", "362167025 none", "362167026 adl"},
-			"agg":            {"128260377"},
+			"agg":            {"128260377 0.7"},
 			"diff":           {"12529078333990", "12529078334000", "gap XAUUSDT 12529078334000 12529078334015", "12529078334020"},
 			"slow":           {"12529078338471"},
 			"retail":         {"12529078342301"},
@@ -337,6 +353,7 @@ func TestStreams(t *testing.T) {
 			"index":          {"2"},
 			"marks":          {"XAUUSDT 2", "BTCUSDT 2"},
 			"tickers":        {"1798027810934000000 2", "1798027811934000000 2"},
+			"prices":         {"ACHUSDC 1798049313000000000 2", "NOTTRY 1798049313000000000 2", "BSVUSDT 1798049314000000000 2"},
 			"assets":         {"1798046456000000000", "1798046457000000000"},
 			"sessions":       append(session(1798046455290), session(1798046456289)...),
 			"contracts":      {"gap  -1 0", "IOTAUSDT"},
@@ -364,18 +381,18 @@ func TestStreams(t *testing.T) {
 			if strings.Contains(name, "@depth") || strings.Contains(name, "@rpiDepth") || strings.HasSuffix(name, "@bookTicker") || strings.HasSuffix(name, "@trade") {
 				want = public
 			}
-			if urls := server.URLs(name); !slices.Equal(urls, []string{want, want}) {
+			if urls := server.URLs(name); !slices.Equal(urls, []string{want, "/second"}) {
 				t.Errorf("%s at %s", name, urls)
 			}
 		}
-		if len(asked) != 15 || len(server.Conns()) != 26 {
+		if len(asked) != 16 || len(server.Conns()) != 28 {
 			t.Errorf("asked for %v on %d connections", asked, len(server.Conns()))
 		}
 	})
 }
 
 func TestAddress(t *testing.T) {
-	if address != "wss://fstream.binance.com" || public != "/public/stream" || common != "/market/stream" {
+	if address != "wss://fstream.binance.com" || public != "/public/stream" || common != "/market/stream" || second != "wss://dstream.binance.com/stream" {
 		t.Error("a stream asked for elsewhere is silent")
 	}
 }
