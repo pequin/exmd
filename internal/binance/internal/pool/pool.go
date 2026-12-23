@@ -83,6 +83,10 @@ type Reply struct {
 	// are here, the longer one holds.
 	RetryAfter time.Duration
 	RetryAt    stamp.Time
+
+	// The error of the exchange, for the log.
+	Code int
+	Text string
 }
 
 // Usage is how much weight is used in the current interval of a window.
@@ -310,16 +314,34 @@ func (h *hold) refund() {
 	p.leave()
 }
 
+// result is what is known when a request has ended.
+type result struct {
+	measured bool
+	weight   int // that the exchange has charged for the request, if measured
+
+	// Of the window that the request counts in, the first one if several.
+	cost     int
+	expected int // used by our count, before the reply
+	used     int // and after it
+	limit    int
+
+	wait time.Duration // after 429
+}
+
 // done settles the request and lets the next one in. r is nil if there was no
-// reply. It returns the weight that the exchange has charged for the request;
-// ok is false if that cannot be told. The clock has seen the reply already.
-func (h *hold) done(now time.Time, r *Reply) (weight int, ok bool) {
+// reply. The clock has seen the reply already.
+func (h *hold) done(now time.Time, r *Reply) (res result) {
 	p := h.pool
 	_, latest, timed := p.clock.Now()
 
 	p.mu.Lock()
+	var shown *window
 	for _, w := range p.windows {
 		n := h.cost.of(w.Kind)
+		if n > 0 && shown == nil {
+			shown = w
+			res.cost, res.expected = n, w.used
+		}
 		if w.Sliding {
 			if at := now; n > 0 {
 				if r == nil {
@@ -337,20 +359,24 @@ func (h *hold) done(now time.Time, r *Reply) (weight int, ok bool) {
 			continue
 		}
 		if m, measured := w.settle(n, h.earliest, latest, r, p.trusted, w.overdue(now)); measured {
-			weight, ok = m, true
+			res.weight, res.measured = m, true
 		}
+	}
+	if shown != nil {
+		res.used, res.limit = shown.used, shown.Limit
 	}
 	if r != nil {
 		if len(r.Used) > 0 && !r.Server.IsZero() {
 			p.last = *r
 		}
 		if r.Status == statusTooMany {
-			p.paused = now.Add(p.pause(r))
+			res.wait = p.pause(r)
+			p.paused = now.Add(res.wait)
 		}
 	}
 	p.mu.Unlock()
 	p.leave()
-	return weight, ok
+	return res
 }
 
 // settle brings a calendar window in line with a reply, r, to a request that

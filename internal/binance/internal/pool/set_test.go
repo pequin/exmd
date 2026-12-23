@@ -15,12 +15,19 @@
 package pool
 
 import (
+	"context"
+	"encoding/json"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/pequin/exmd/internal/journal"
 )
 
 func TestWeights(t *testing.T) {
@@ -73,11 +80,8 @@ func TestCorrectWeights(t *testing.T) {
 		t.Run(c.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				dir := t.TempDir()
-				var changes []Change
-				config := func(cfg *Config) {
-					cfg.Dir = dir
-					cfg.OnChange = func(c Change) { changes = append(changes, c) }
-				}
+				var log collector
+				config := func(cfg *Config) { cfg.Dir, cfg.Log = dir, slog.New(&log) }
 				s, m := openSet(t, config), newModel(0, 0, weight1m)
 				begin(t, s, m)
 				time.Sleep(2 * time.Minute)
@@ -106,17 +110,12 @@ func TestCorrectWeights(t *testing.T) {
 				if _, file := number(openSet(t, config)); file != c.file {
 					t.Errorf("after a restart %d, want %d", file, c.file)
 				}
-				limitsOnly := 0
-				for _, ch := range changes {
-					if ch.Err != nil {
-						t.Error(ch.Err)
-					}
-					if ch.File == limitsFile {
-						limitsOnly++ // the model has no raw window
-					}
+				want := 0
+				if number, _ := number(openSet(t, nil)); number != c.file && c.call.Name != "day" || c.call.Name == "day" && c.file != 4 {
+					want = 1
 				}
-				if changed := len(changes) - limitsOnly; changed > 1 {
-					t.Errorf("%d changes: %v", changed, changes)
+				if changes := log.changes(); len(changes) != want || want == 1 && (changes[0].File != weightsFile || changes[0].Name != c.call.String() || changes[0].New != c.file) {
+					t.Errorf("in the log: %v, want %d", changes, want)
 				}
 			})
 		})
@@ -128,14 +127,11 @@ func TestCorrectWeights(t *testing.T) {
 func TestCorrectLimits(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		dir := t.TempDir()
-		var changes []Change
-		config := func(cfg *Config) {
-			cfg.Dir = dir
-			cfg.OnChange = func(c Change) { changes = append(changes, c) }
-		}
+		var log collector
+		config := func(cfg *Config) { cfg.Dir, cfg.Log = dir, slog.New(&log) }
 		s, m := openSet(t, config), newModel(0, 0, weight1m, raw5m)
 		begin(t, s, m)
-		if len(changes) != 0 {
+		if changes := log.changes(); len(changes) != 0 {
 			t.Errorf("nothing changed, but: %v", changes)
 		}
 		burn := func(s *Set) {
@@ -153,18 +149,18 @@ func TestCorrectLimits(t *testing.T) {
 
 		time.Sleep(10 * time.Minute)
 		m.windows = []Window{{Kind: Weight, Every: 3 * time.Minute, Limit: 300}, raw5m}
-		if err := s.SetLimits("request", "rest", m.windows); err != nil {
+		if err := s.SetLimits("rest", m.windows); err != nil {
 			t.Fatal(err)
 		}
 		burn(s)
-		if len(changes) != 2 || changes[0].Name != "request/weight/3m0s" || changes[0].New != 300 || changes[1].Name != "request/weight/1m0s" || changes[1].New != 0 {
+		if changes := log.changes(); len(changes) != 2 || changes[0].Name != "request/weight/3m0s" || changes[0].New != 300 || changes[1].Name != "request/weight/1m0s" || changes[1].New != 0 {
 			t.Errorf("changes: %v", changes)
 		}
 
 		time.Sleep(10 * time.Minute)
 		again := openSet(t, config)
 		begin(t, again, m)
-		if len(changes) != 2 {
+		if changes := log.changes(); len(changes) != 0 {
 			t.Errorf("the file did not keep the limits: %v", changes)
 		}
 		burn(again)
@@ -174,34 +170,83 @@ func TestCorrectLimits(t *testing.T) {
 // TestSources: hosts that share a pool tell different limits.
 func TestSources(t *testing.T) {
 	s := openSet(t, nil)
-	set := func(source string, limit int, want int) {
+	set := func(host string, limit int, want int) {
 		t.Helper()
-		if err := s.SetLimits("request", source, []Window{{Kind: Weight, Every: time.Minute, Limit: limit}}); err != nil {
+		windows := []Window{{Kind: Weight, Every: time.Minute, Limit: limit}}
+		if host == "rest" {
+			windows = withRaw(windows)
+		}
+		if err := s.SetLimits(host, windows); err != nil {
 			t.Fatal(err)
 		}
-		if got := s.limits["request"].windows()[0].Limit; got != want {
+		if got := s.limits.Pools["request"].windows()[0].Limit; got != want {
 			t.Errorf("limit %d, want %d", got, want)
 		}
 	}
-	set("fapi", 2400, 2400)
-	set("dapi", 1200, 1200)
-	set("fapi", 6000, 1200)
-	set("dapi", 5000, 5000)
+	set("rest", 2400, 2400)
+	set("rest2", 1200, 1200)
+	set("rest", 6000, 1200)
+	set("rest2", 5000, 5000)
+}
+
+// TestTold: every limit goes to the pool it is of.
+func TestTold(t *testing.T) {
+	var log collector
+	dir := t.TempDir()
+	config := func(c *Config) { c.Dir, c.Log = dir, slog.New(&log) }
+	s := openSet(t, config)
+
+	// A pool that is open from the start learns its limit, too, and knows no
+	// better than before when its window starts.
+	if err := s.SetLimits("ws", []Window{{Kind: Connections, Every: 5 * time.Minute, Limit: 20}, weight1m}); err != nil {
+		t.Fatal(err)
+	}
+	want := []Window{{Kind: Connections, Every: 5 * time.Minute, Limit: 20, Sliding: true}}
+	for _, s := range []*Set{s, openSet(t, config)} {
+		if got := s.limits.Pools["handshake"].windows(); !slices.Equal(got, want) || s.pools["handshake"].windows[0].Limit != 20 {
+			t.Errorf("handshake: %v", got)
+		}
+	}
+	if u := log.take(journal.Unknown); len(u) != 1 || u[0]["kind"].String() != "weight" || u[0]["host"].String() != "ws" {
+		t.Errorf("a limit that is not in the file: %v", u)
+	}
+	if c := log.changes(); len(c) != 1 || c[0].Old != 30 || c[0].New != 20 {
+		t.Errorf("changes: %v", c)
+	}
+	if l := log.take(journal.Limits); len(l) != 1 || l[0]["pool"].String() != "handshake" || l[0]["windows"].String() != "[20 connections in 5m0s]" {
+		t.Errorf("loaded: %v", l)
+	}
+	// The same again is nothing new.
+	if err := s.SetLimits("ws", []Window{{Kind: Connections, Every: 5 * time.Minute, Limit: 20}}); err != nil || len(log.changes())+len(log.take(journal.Limits)) > 0 {
+		t.Errorf("the same again: %v", err)
+	}
+	// A new kind of limit does not stop the work.
+	if err := s.SetLimits("rest", []Window{weight1m, raw5m, {Kind: "BYTES", Every: time.Minute, Limit: 1}}); err != nil {
+		t.Error(err)
+	}
+	if u := log.take(journal.Unknown); len(u) != 1 || u[0]["kind"].String() != "BYTES" {
+		t.Errorf("a new kind: %v", u)
+	}
 }
 
 func TestSetLimitsErrors(t *testing.T) {
 	s := openSet(t, nil)
 	for name, err := range map[string]error{
-		"no pool":    s.SetLimits("nope", "rest", []Window{weight1m}),
-		"fixed":      s.SetLimits("handshake", "rest", []Window{conn5m}),
-		"no windows": s.SetLimits("request", "rest", nil),
-		"no limit":   s.SetLimits("request", "rest", []Window{{Kind: Weight, Every: time.Minute}}),
+		"no host":      s.SetLimits("nope", []Window{weight1m, raw5m}),
+		"no windows":   s.SetLimits("rest", nil),
+		"no raw":       s.SetLimits("rest", []Window{weight1m}),
+		"no weight":    s.SetLimits("rest", []Window{raw5m}),
+		"no limit":     s.SetLimits("rest", []Window{{Kind: Weight, Every: time.Minute}, raw5m}),
+		"no intervals": s.SetLimits("rest", []Window{{Kind: Weight, Limit: 5}, raw5m}),
 	} {
 		if err == nil {
 			t.Errorf("%s: no error", name)
 		}
 	}
-	if err := s.SetLimits("request", "rest", []Window{{Kind: Weight, Every: time.Minute, Limit: 10}}); err != nil {
+	if _, err := s.Acquire(t.Context(), depth(100)); err != ErrClosed {
+		t.Errorf("after errors only: %v", err)
+	}
+	if err := s.SetLimits("rest", []Window{{Kind: Weight, Every: time.Minute, Limit: 10}, raw5m}); err != nil {
 		t.Fatal(err)
 	}
 	s.pools["request"].clock.Observe(time.Now(), time.Now(), 1e18, 1)
@@ -218,11 +263,9 @@ func TestFiles(t *testing.T) {
 		}
 	}
 	open := func(t *testing.T, dir string) (*Set, []Change) {
-		var changes []Change
-		return openSet(t, func(c *Config) {
-			c.Dir = dir
-			c.OnChange = func(c Change) { changes = append(changes, c) }
-		}), changes
+		var log collector
+		s := openSet(t, func(c *Config) { c.Dir, c.Log = dir, slog.New(&log) })
+		return s, log.changes()
 	}
 
 	t.Run("round trip", func(t *testing.T) {
@@ -243,7 +286,7 @@ func TestFiles(t *testing.T) {
 	t.Run("broken", func(t *testing.T) {
 		dir := t.TempDir()
 		write(t, dir, weightsFile, `{"rest": {"depth"`)
-		write(t, dir, limitsFile, `{"request": {"usage": "reply", "windows": []}}`)
+		write(t, dir, limitsFile, `{"pools": {"request": {"usage": "reply", "windows": []}}}`)
 		s, changes := open(t, dir)
 		if len(changes) != 2 || changes[0].Err == nil || changes[1].Err == nil {
 			t.Errorf("changes: %v", changes)
@@ -276,24 +319,25 @@ func TestFiles(t *testing.T) {
 	t.Run("cannot write", func(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "file")
 		write(t, filepath.Dir(dir), "file", "")
-		var changes []Change
-		s, err := Open(Config{Weights: []byte(testWeights), Limits: []byte(testLimits), Dir: dir, OnChange: func(c Change) { changes = append(changes, c) }})
-		if err != nil {
-			t.Fatal(err)
-		}
-		changes = nil
-		if err := s.SetLimits("request", "rest", []Window{{Kind: Weight, Every: time.Minute, Limit: 1}}); err != nil {
+		var log collector
+		s := openSet(t, func(c *Config) { c.Dir, c.Log = dir, slog.New(&log) })
+		// On Windows such a file cannot be told from one that is not there.
+		log.changes()
+		if err := s.SetLimits("rest", withRaw([]Window{{Kind: Weight, Every: time.Minute, Limit: 1}})); err != nil {
 			t.Error(err)
 		}
-		if len(changes) == 0 || changes[0].Err == nil {
-			t.Errorf("changes: %v", changes)
+		if s.pools["request"].windows[0].Limit != 1 {
+			t.Error("the limit does not hold without the file")
+		}
+		if c := log.changes(); len(c) != 2 || c[0].New != 1 || c[1].File != limitsFile || c[1].Err == nil {
+			t.Errorf("in the log: %v", c)
 		}
 	})
 	t.Run("no traces", func(t *testing.T) {
 		dir := t.TempDir()
 		s, _ := open(t, dir)
 		for limit := 1; limit < 5; limit++ {
-			if err := s.SetLimits("request", "rest", []Window{{Kind: Weight, Every: time.Minute, Limit: limit}}); err != nil {
+			if err := s.SetLimits("rest", withRaw([]Window{{Kind: Weight, Every: time.Minute, Limit: limit}})); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -305,29 +349,215 @@ func TestFiles(t *testing.T) {
 }
 
 func TestOwnFilesAreChecked(t *testing.T) {
+	const pools = `{"pools": {"request": {"usage": "reply", "windows": [{"kind": "weight", "every": "1m", "limit": 9}]}}, "hosts": {"rest": {}}}`
+	limits := func(old, new string) string {
+		if strings.Count(pools, old) != 1 {
+			t.Fatalf("%q is not in the limits", old)
+		}
+		return strings.Replace(pools, old, new, 1)
+	}
+	host := func(text string) string { return limits(`"rest": {}`, `"rest": `+text) }
+	const one = `{"rest": {"a": {"pool": "request", "weight": 1}}}`
+	open := func(weights, limits string) error {
+		_, err := Open(Config{Weights: []byte(weights), Limits: []byte(limits), Log: slog.New(slog.DiscardHandler)})
+		return err
+	}
+	if err := open(one, pools); err != nil {
+		t.Fatal(err)
+	}
 	for name, c := range map[string][2]string{
-		"not json":            {`{`, testLimits},
-		"unknown member":      {`{"rest": {"a": {"pool": "request", "weight": 1, "wieght": 2}}}`, testLimits},
-		"no pool":             {`{"rest": {"a": {"pool": "nope", "weight": 1}}}`, testLimits},
-		"no record":           {`{"rest": {"a": null}}`, testLimits},
-		"no weight":           {`{"rest": {"a": {"pool": "request"}}}`, testLimits},
-		"two ways":            {`{"rest": {"a": {"pool": "request", "weight": 1, "each": 2}}}`, testLimits},
-		"negative":            {`{"rest": {"a": {"pool": "request", "weight": -1}}}`, testLimits},
-		"tiers out of order":  {`{"rest": {"a": {"pool": "request", "tiers": [[5, 1], [5, 2]]}}}`, testLimits},
-		"charges and weight":  {`{"rest": {"a": {"weight": 1, "charges": [{"pool": "request", "weight": 1}]}}}`, testLimits},
-		"charge without pool": {`{"rest": {"a": {"charges": [{"pool": "nope", "weight": 1}]}}}`, testLimits},
-		"a pool twice":        {`{"rest": {"a": {"charges": [{"pool": "request"}, {"pool": "request"}]}}}`, testLimits},
-		"negative charge":     {`{"rest": {"a": {"charges": [{"pool": "request", "raw": -1}]}}}`, testLimits},
-		"usage":               {`{}`, `{"a": {"usage": "maybe", "windows": [{"kind": "raw", "every": "1m", "limit": 1}]}}`},
-		"kind":                {`{}`, `{"a": {"usage": "none", "windows": [{"kind": "orders", "every": "1m", "limit": 1}]}}`},
-		"interval":            {`{}`, `{"a": {"usage": "none", "windows": [{"kind": "raw", "every": "1 minute", "limit": 1}]}}`},
-		"fixed calendar":      {`{}`, `{"a": {"usage": "none", "fixed": true, "windows": [{"kind": "raw", "every": "1m", "limit": 1}]}}`},
+		"not json":             {`{`, pools},
+		"unknown member":       {`{"rest": {"a": {"pool": "request", "weight": 1, "wieght": 2}}}`, pools},
+		"no pool":              {`{"rest": {"a": {"pool": "nope", "weight": 1}}}`, pools},
+		"no record":            {`{"rest": {"a": null}}`, pools},
+		"no weight":            {`{"rest": {"a": {"pool": "request"}}}`, pools},
+		"two ways":             {`{"rest": {"a": {"pool": "request", "weight": 1, "each": 2}}}`, pools},
+		"negative":             {`{"rest": {"a": {"pool": "request", "weight": -1}}}`, pools},
+		"tiers out of order":   {`{"rest": {"a": {"pool": "request", "tiers": [[5, 1], [5, 2]]}}}`, pools},
+		"charges and weight":   {`{"rest": {"a": {"weight": 1, "charges": [{"pool": "request", "weight": 1}]}}}`, pools},
+		"charge without pool":  {`{"rest": {"a": {"charges": [{"pool": "nope", "weight": 1}]}}}`, pools},
+		"a pool twice":         {`{"rest": {"a": {"charges": [{"pool": "request"}, {"pool": "request"}]}}}`, pools},
+		"negative charge":      {`{"rest": {"a": {"charges": [{"pool": "request", "raw": -1}]}}}`, pools},
+		"usage":                {one, limits(`"reply"`, `"maybe"`)},
+		"kind":                 {one, limits(`"weight"`, `"orders"`)},
+		"interval":             {one, limits(`"1m"`, `"1 minute"`)},
+		"fixed calendar":       {one, limits(`"usage"`, `"fixed": true, "usage"`)},
+		"host without weights": {`{}`, pools},
+		"host without limits":  {one, limits(`"rest": {}`, ``)},
+		"tells of no pool":     {one, host(`{"tells": {"weight": "nope"}}`)},
+		"tells what is not":    {one, host(`{"tells": {"raw": "request"}}`)},
+		"socket without dial":  {one, host(`{"socket": {"lifetime": "24h"}}`)},
+		"dial without socket":  {`{"rest": {"dial": {"pool": "request", "weight": 1}}}`, pools},
+		"socket forever":       {`{"rest": {"dial": {"pool": "request", "weight": 1}}}`, host(`{"socket": {}}`)},
+		"too few messages":     {`{"rest": {"dial": {"pool": "request", "weight": 1}}}`, host(`{"socket": {"messages": 2, "every": "1s", "lifetime": "24h"}}`)},
+		"messages in no time":  {`{"rest": {"dial": {"pool": "request", "weight": 1}}}`, host(`{"socket": {"messages": 5, "lifetime": "24h"}}`)},
 	} {
-		if _, err := Open(Config{Weights: []byte(c[0]), Limits: []byte(c[1])}); err == nil {
+		if open(c[0], c[1]) == nil {
 			t.Errorf("%s: no error", name)
 		}
 	}
-	if _, err := Open(Config{Weights: []byte(testWeights), Limits: []byte(testLimits), Reserve: 1}); err == nil {
+	if _, err := Open(Config{Weights: []byte(one), Limits: []byte(pools), Reserve: 1}); err == nil {
 		t.Error("a reserve of everything")
 	}
+}
+
+// TestLog: a ban goes into the log once, with all that is needed to find out
+// why, whether the logger writes JSON or text.
+func TestLog(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var log collector
+		m := newModel(0, 0, weight1m)
+		s := openSet(t, func(c *Config) { c.Log = slog.New(&log) })
+		begin(t, s, m)
+		for range remembered + 5 {
+			if _, err := do(t.Context(), s, m, depth(100), Cost{Weight: 5}, 50*time.Millisecond, 50*time.Millisecond); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if n := len(log.take(journal.Request)); n != remembered+6 {
+			t.Errorf("%d requests in the log", n)
+		}
+		ticket, err := s.Acquire(t.Context(), Call{"rest", "funding", 0})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ticket.Lost()
+		if r := log.take(journal.Request); len(r) != 1 || r[0]["status"].Int64() != 0 || r[0]["cost"].Int64() != 1 || r[0]["pool"].String() != "funding" {
+			t.Errorf("a lost request: %v", r)
+		}
+
+		// A dial, which is of two pools.
+		if ticket, err = s.Dial(t.Context(), "ws"); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(30 * time.Millisecond)
+		m.serve(Cost{Weight: 200}) // somebody else
+		r := m.serve(Cost{Weight: 2})
+		r.Status, r.RetryAfter, r.Code, r.Text = 418, 2*time.Minute, -1003, "IP banned"
+		log.json.Reset()
+		ticket.Done(r)
+		bans := log.take(journal.Banned)
+		if len(bans) != 1 {
+			t.Fatalf("%d bans in the log", len(bans))
+		}
+		b := bans[0]
+		if b["host"].String() != "ws" || b["pool"].String() != "request" || b["call"].String() != "ws/dial" || b["code"].Int64() != -1003 ||
+			b["text"].String() != "IP banned" || b["wait"].Duration() != 2*time.Minute+banMargin || b["took"].Duration() != 30*time.Millisecond ||
+			b["limit"].Int64() != 600 || b["used"].Int64()-b["expected"].Int64() != 200 || b["server"].Time().IsZero() {
+			t.Errorf("a ban: %v", b)
+		}
+		text := b["recent"].Any().(recent).String()
+		if n := strings.Count(text, ";") + 1; n != remembered || !strings.HasSuffix(text, "; 0s ago request ws/dial cost 2 used "+b["used"].String()+" status 418") {
+			t.Errorf("%d recent requests: … %s", n, text[len(text)-200:])
+		}
+		var line struct {
+			Msg    string
+			Recent []struct {
+				Ago, Pool, Call    string
+				Cost, Used, Status int
+			}
+		}
+		for l := range strings.Lines(log.json.String()) {
+			if err := json.Unmarshal([]byte(l), &line); err != nil {
+				t.Fatal(err)
+			}
+			if line.Msg == journal.Banned {
+				break
+			}
+		}
+		if n := len(line.Recent); n != remembered || line.Recent[n-3].Status != 0 || line.Recent[n-3].Call != "rest/funding" || line.Recent[n-3].Ago != "30ms" || line.Recent[0].Cost != 5 {
+			t.Errorf("JSON: %+v", line)
+		}
+
+		time.Sleep(3 * time.Minute)
+		if ticket, err = s.Acquire(t.Context(), depth(100)); err != nil {
+			t.Fatal(err)
+		}
+		ticket.Done(Reply{Status: 429, RetryAfter: 7 * time.Second, Text: "slow down"})
+		if r := log.take(journal.TooMany); len(r) != 1 || r[0]["wait"].Duration() != 7*time.Second || r[0]["text"].String() != "slow down" {
+			t.Errorf("429: %v", r)
+		}
+	})
+}
+
+// TestSocket: the exchange never sees more messages than it allows, even if
+// the network holds them up for a second and then brings them all at once.
+func TestSocket(t *testing.T) {
+	s := openSet(t, nil)
+	if s.Socket("rest") != nil || s.Socket("nope") != nil {
+		t.Error("a socket of a host without WebSocket")
+	}
+	if c := s.Socket("ws"); c.Streams != 1024 || c.Lifetime != 24*time.Hour {
+		t.Errorf("%+v", c)
+	}
+	for _, messages := range []int{3, 4, 5, 10, 50} {
+		synctest.Test(t, func(t *testing.T) {
+			s.hosts["ws"].Socket.Messages = messages
+			c := s.Socket("ws")
+			start := time.Now()
+			var sent []time.Duration
+			for range 100 {
+				if err := c.Wait(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				sent = append(sent, time.Since(start))
+			}
+			if sent[0] != 0 {
+				t.Errorf("the first message waits for %v", sent[0])
+			}
+			for i, from := range sent {
+				n := 1 // a Pong
+				for _, at := range sent[i:] {
+					if at <= from+2*time.Second {
+						n++
+					}
+				}
+				if n > messages {
+					t.Fatalf("%d messages of %d may arrive in one second", n, messages)
+				}
+			}
+			if rate := 99 / sent[99].Seconds(); rate < float64(messages-2)/2*0.99 {
+				t.Errorf("only %.2f messages a second of %d", rate, messages)
+			}
+		})
+	}
+	synctest.Test(t, func(t *testing.T) {
+		s.hosts["ws"].Socket.Messages = 5
+		c := s.Socket("ws")
+		if err := c.Wait(canceled(t)); err != context.Canceled {
+			t.Errorf("cancelled before: %v", err)
+		}
+		if err := c.Wait(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+		defer cancel()
+		var wg sync.WaitGroup
+		for range 2 { // one waits for the time, one for its turn
+			wg.Go(func() {
+				if err := c.Wait(ctx); err != context.DeadlineExceeded {
+					t.Error(err)
+				}
+			})
+		}
+		wg.Wait()
+		// Those who gave up have not used anything.
+		start := time.Now()
+		if err := c.Wait(t.Context()); err != nil || time.Since(start) != c.gap-100*time.Millisecond {
+			t.Errorf("%v after %v", err, time.Since(start))
+		}
+	})
+	synctest.Test(t, func(t *testing.T) {
+		s.hosts["ws"].Socket.Messages = 0
+		c := s.Socket("ws")
+		start := time.Now()
+		for range 1000 {
+			if err := c.Wait(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if time.Since(start) > 0 {
+			t.Error("waits without a limit")
+		}
+	})
 }

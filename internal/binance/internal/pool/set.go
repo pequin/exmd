@@ -16,12 +16,14 @@ package pool
 
 import (
 	"context"
-	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/pequin/exmd/internal/journal"
 )
 
 // All as Call.Size asks for all symbols.
@@ -47,34 +49,38 @@ func (c Call) String() string {
 	}
 }
 
-// Change is something that the exchange has changed and a Set has corrected in
+// dial is the name of the record of a connection.
+const dial = "dial"
+
+// change is something that the exchange has changed and a Set has corrected in
 // its files.
-type Change struct {
-	File     string // "weights.json" or "limits.json"
-	Name     string // "fapi/depth/1000", "request/weight/1m0s"
-	Old, New int    // 0: there was none, there is none
-	Err      error  // a file could not be read or written; the Set works on
+type change struct {
+	file     string
+	name     string // "fapi/depth/1000", "request/weight/1m0s"
+	old, new int    // 0: there was none, there is none
 }
 
 // Config is what a Set is made of.
 type Config struct {
 	Weights, Limits []byte // the contents of the files that come with the program
 
-	Dir      string       // where the corrected files are kept; "": nowhere, until the end of the process
-	Reserve  float64      // the share of every limit left to other processes of the same IP, from 0 to below 1
-	OnChange func(Change) // may be nil; it is called without locks held, from any goroutine
+	Dir     string       // where the corrected files are kept; "": nowhere, until the end of the process
+	Reserve float64      // the share of every limit left to other processes of the same IP, from 0 to below 1
+	Log     *slog.Logger // nil: slog.Default
 }
 
 // Set is all the pools of one venue. It is safe for concurrent use.
 type Set struct {
-	onChange func(Change)
-	files    *files
-	pools    map[string]*pool
+	log     *slog.Logger
+	files   *files
+	pools   map[string]*pool
+	hosts   map[string]host
+	history history
 
 	mu      sync.Mutex
 	weights weights
 	limits  limits
-	sources map[string]map[string][]Window // by pool and by who told
+	sources map[string]map[string][]Window // by pool and by the host that told
 }
 
 // Open reads the files and makes the pools. A pool whose limits the exchange
@@ -84,22 +90,20 @@ func Open(cfg Config) (*Set, error) {
 		return nil, fmt.Errorf("pool: reserve %v is not from 0 to below 1", cfg.Reserve)
 	}
 	s := &Set{
-		onChange: cfg.OnChange, files: &files{dir: cfg.Dir},
+		log: journal.New(cfg.Log), files: &files{dir: cfg.Dir},
 		pools: map[string]*pool{}, sources: map[string]map[string][]Window{},
 	}
-	if s.onChange == nil {
-		s.onChange = func(Change) {}
-	}
-	var broken []Change
+	var problems []problem
 	var err error
-	if s.weights, s.limits, broken, err = s.files.load(cfg.Weights, cfg.Limits); err != nil {
+	if s.weights, s.limits, problems, err = s.files.load(cfg.Weights, cfg.Limits); err != nil {
 		return nil, err
 	}
-	for name, l := range s.limits {
+	s.hosts = s.limits.Hosts
+	for name, l := range s.limits.Pools {
 		s.pools[name] = newPool(name, l.windows(), cfg.Reserve, l.Usage == usageReply, l.Fixed)
 	}
-	for _, c := range broken {
-		s.onChange(c)
+	for _, p := range problems {
+		s.log.Error(journal.FileFailed, journal.File, p.file, journal.Action, "read", journal.Err, p.err, "used", "the file that comes with the program")
 	}
 	return s, nil
 }
@@ -143,6 +147,12 @@ func (s *Set) Acquire(ctx context.Context, call Call) (*Ticket, error) {
 	return t, nil
 }
 
+// Dial waits for the right to open a connection to a host. End the ticket with
+// Done when the handshake has succeeded or has been refused.
+func (s *Set) Dial(ctx context.Context, host string) (*Ticket, error) {
+	return s.Acquire(ctx, Call{Host: host, Name: dial})
+}
+
 // Done ends the request with the reply of the exchange, an error reply too.
 func (t *Ticket) Done(r Reply) {
 	t.once.Do(func() {
@@ -152,14 +162,16 @@ func (t *Ticket) Done(r Reply) {
 			// this may be the first reply there is.
 			h.pool.clock.Observe(t.sent, now, r.Server, r.Unit)
 		}
+		var ban time.Duration
 		if r.Status == statusBanned {
-			t.set.ban(t.holds, &r)
+			ban = t.set.ban(t.holds, &r)
 		}
-		for _, h := range t.holds {
-			weight, ok := h.done(now, &r)
-			if ok && r.Status >= 200 && r.Status < 300 {
-				t.set.measured(t.call, weight)
+		for i, h := range t.holds {
+			res := h.done(now, &r)
+			if res.measured && r.Status >= 200 && r.Status < 300 {
+				t.set.measured(t.call, res.weight)
 			}
+			t.report(h, now, &r, res, ban, i == len(t.holds)-1)
 		}
 	})
 }
@@ -168,15 +180,50 @@ func (t *Ticket) Done(r Reply) {
 // so its weight is taken as used.
 func (t *Ticket) Lost() {
 	t.once.Do(func() {
+		now := time.Now()
 		for _, h := range t.holds {
-			h.done(time.Now(), nil)
+			t.report(h, now, &Reply{}, h.done(now, nil), 0, false)
 		}
 	})
 }
 
+// report remembers how a request ended in one of its pools, and writes it to
+// the log. ban is how long a ban lasts, if this is one; last is whether this is
+// the last pool, since a refusal is written once.
+func (t *Ticket) report(h *hold, now time.Time, r *Reply, res result, ban time.Duration, last bool) {
+	s := t.set
+	s.history.add(ended{at: now, call: t.call, pool: h.pool.name, cost: res.cost, used: res.used, status: r.Status})
+
+	level, event := slog.LevelDebug, journal.Request
+	switch {
+	case !last:
+	case r.Status == statusBanned:
+		level, event = slog.LevelError, journal.Banned
+	case r.Status == statusTooMany:
+		level, event = slog.LevelWarn, journal.TooMany
+	}
+	if !s.log.Enabled(context.Background(), level) {
+		return
+	}
+	attrs := []slog.Attr{
+		slog.String(journal.Host, t.call.Host), slog.String(journal.Pool, h.pool.name), slog.String(journal.Call, t.call.String()),
+		slog.Int(journal.Status, r.Status), // 0: there was no reply
+		slog.Int("cost", res.cost), slog.Int("expected", res.expected), slog.Int("used", res.used), slog.Int("limit", res.limit),
+		slog.Duration("took", now.Sub(t.sent)),
+	}
+	if !r.Server.IsZero() {
+		attrs = append(attrs, slog.Time(journal.Server, r.Server.Time()))
+	}
+	if event != journal.Request {
+		attrs = append(attrs, slog.Duration("wait", max(ban, res.wait)),
+			slog.Int(journal.Code, r.Code), slog.String(journal.Text, r.Text), slog.Any("recent", s.history.recent(now)))
+	}
+	s.log.LogAttrs(context.Background(), level, event, attrs...)
+}
+
 // ban stops every pool: nobody knows how far a ban reaches, and requests under
 // a ban make it longer.
-func (s *Set) ban(holds []*hold, r *Reply) {
+func (s *Set) ban(holds []*hold, r *Reply) time.Duration {
 	var wait time.Duration
 	for _, h := range holds {
 		h.pool.mu.Lock()
@@ -187,45 +234,72 @@ func (s *Set) ban(holds []*hold, r *Reply) {
 	for _, p := range s.pools {
 		p.ban(until)
 	}
+	return wait
 }
 
-// SetLimits takes the limits of a pool that the exchange has told, opens the
-// pool, and corrects the file. source is who told: if several hosts share the
-// pool, each tells its own limits, and the lowest of every window holds.
-func (s *Set) SetLimits(name, source string, windows []Window) error {
-	p := s.pools[name]
-	switch {
-	case p == nil:
-		return fmt.Errorf("pool: no pool %q", name)
-	case len(windows) == 0:
-		return errors.New("pool: no windows")
+// SetLimits takes the limits that a host tells in exchangeInfo, all of them,
+// opens the pools they are of, and corrects the file. If several hosts tell of
+// one pool, the lowest limit of every window holds.
+//
+// It is an error if a limit that the host is known to tell is not there; then
+// nothing changes. A limit that is not in the file is written to the log.
+func (s *Set) SetLimits(host string, windows []Window) error {
+	h, ok := s.hosts[host]
+	if !ok {
+		return fmt.Errorf("pool: no host %q", host)
 	}
+	told := map[string][]Window{}
 	for _, w := range windows {
+		name, ok := h.Tells[w.Kind]
+		if !ok {
+			s.log.Warn(journal.Unknown, journal.Host, host, "kind", w.Kind, "every", w.Every, "limit", w.Limit)
+			continue
+		}
 		if err := w.check(); err != nil {
 			return err
 		}
+		told[name] = append(told[name], w)
 	}
+	for kind, name := range h.Tells {
+		if !slices.ContainsFunc(told[name], func(w Window) bool { return w.Kind == kind }) {
+			return fmt.Errorf("pool: %s does not tell the limit of %s", host, kind)
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(told)) {
+		s.setLimits(name, host, told[name])
+	}
+	return nil
+}
 
+func (s *Set) setLimits(name, host string, windows []Window) {
 	s.mu.Lock()
-	l := s.limits[name]
+	l := s.limits.Pools[name]
 	if l.Fixed {
-		s.mu.Unlock()
-		return fmt.Errorf("pool: the limits of %q are fixed", name)
+		for i := range windows {
+			windows[i].Sliding = true // when it starts anew, we still do not know
+		}
 	}
 	if s.sources[name] == nil {
 		s.sources[name] = map[string][]Window{}
 	}
-	s.sources[name][source] = slices.Clone(windows)
+	before := s.sources[name][host]
+	if slices.Equal(before, windows) {
+		s.mu.Unlock()
+		return
+	}
+	s.sources[name][host] = windows
 	now := lowest(s.sources[name])
 	changes := diff(name, l.windows(), now)
 	l.set(now)
-	s.limits[name] = l
+	s.limits.Pools[name] = l
 	// Under s.mu, so that of two calls the later one has the last word.
-	p.limit(now)
+	s.pools[name].limit(now)
 	s.mu.Unlock()
 
+	if before == nil {
+		s.log.Info(journal.Limits, journal.Host, host, journal.Pool, name, "windows", fmt.Sprint(windows))
+	}
 	s.save(limitsFile, changes)
-	return nil
 }
 
 // lowest joins what the sources tell: every window of any of them, with the
@@ -246,7 +320,7 @@ func lowest(sources map[string][]Window) []Window {
 }
 
 // diff is what has changed from old to now.
-func diff(pool string, old, now []Window) (changes []Change) {
+func diff(pool string, old, now []Window) (changes []change) {
 	label := func(w Window) string { return fmt.Sprintf("%s/%s/%v", pool, w.Kind, w.Every) }
 	for _, w := range now {
 		before := 0
@@ -254,12 +328,12 @@ func diff(pool string, old, now []Window) (changes []Change) {
 			before = old[i].Limit
 		}
 		if before != w.Limit {
-			changes = append(changes, Change{File: limitsFile, Name: label(w), Old: before, New: w.Limit})
+			changes = append(changes, change{limitsFile, label(w), before, w.Limit})
 		}
 	}
 	for _, w := range old {
 		if !slices.ContainsFunc(now, w.same) {
-			changes = append(changes, Change{File: limitsFile, Name: label(w), Old: w.Limit})
+			changes = append(changes, change{limitsFile, label(w), w.Limit, 0})
 		}
 	}
 	return changes
@@ -271,14 +345,17 @@ func (s *Set) measured(call Call, weight int) {
 	old, now := s.weights.measured(call, weight)
 	s.mu.Unlock()
 	if old != now {
-		s.save(weightsFile, []Change{{File: weightsFile, Name: call.String(), Old: old, New: now}})
+		s.save(weightsFile, []change{{weightsFile, call.String(), old, now}})
 	}
 }
 
-// save writes a file after changes and reports them.
-func (s *Set) save(name string, changes []Change) {
+// save writes a file after changes, and the changes to the log.
+func (s *Set) save(name string, changes []change) {
 	if len(changes) == 0 {
 		return
+	}
+	for _, c := range changes {
+		s.log.Info(journal.Changed, journal.File, c.file, "what", c.name, "old", c.old, "new", c.new)
 	}
 	err := s.files.save(name, func() []byte {
 		s.mu.Lock()
@@ -288,8 +365,7 @@ func (s *Set) save(name string, changes []Change) {
 		}
 		return s.limits.encode()
 	})
-	for _, c := range changes {
-		c.Err = err
-		s.onChange(c)
+	if err != nil {
+		s.log.Error(journal.FileFailed, journal.File, name, journal.Action, "write", journal.Err, err)
 	}
 }

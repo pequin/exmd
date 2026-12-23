@@ -1,0 +1,20 @@
+{
+  "pools": {
+    "request": {"usage": "reply", "windows": [{"kind": "weight", "every": "1m", "limit": 2400}]},
+    "options": {"usage": "reply", "windows": [{"kind": "weight", "every": "1m", "limit": 400}]},
+    "query": {"usage": "reply", "windows": [{"kind": "weight", "every": "1m", "limit": 2400}]},
+    "ticker": {"usage": "none", "fixed": true, "windows": [{"kind": "weight", "every": "1m", "limit": 2400, "sliding": true}]},
+    "query_ticker": {"usage": "none", "fixed": true, "windows": [{"kind": "weight", "every": "1m", "limit": 2400, "sliding": true}]},
+    "funding": {"usage": "none", "fixed": true, "windows": [{"kind": "raw", "every": "5m", "limit": 500, "sliding": true}]},
+    "data": {"usage": "none", "fixed": true, "windows": [{"kind": "raw", "every": "5m", "limit": 1000, "sliding": true}]},
+    "handshake": {"usage": "none", "fixed": true, "windows": [{"kind": "connections", "every": "5m", "limit": 300, "sliding": true}]}
+  },
+  "hosts": {
+    "fapi": {"tells": {"weight": "request"}},
+    "dapi": {"tells": {"weight": "request"}},
+    "eapi": {"tells": {"weight": "options"}},
+    "ws-fapi": {"tells": {"weight": "query"}, "socket": {"lifetime": "24h"}},
+    "fstream": {"socket": {"messages": 10, "every": "1s", "streams": 1024, "lifetime": "24h"}},
+    "dstream": {"socket": {"messages": 10, "every": "1s", "streams": 1024, "lifetime": "24h"}}
+  }
+}

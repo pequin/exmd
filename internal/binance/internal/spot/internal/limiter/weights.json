@@ -1,0 +1,41 @@
+{
+  "data-api": {
+    "ping": {"pool": "request", "weight": 1, "service": true},
+    "time": {"pool": "request", "weight": 1, "service": true},
+    "exchangeInfo": {"pool": "request", "weight": 20, "service": true},
+    "depth": {"pool": "request", "tiers": [[100, 5], [500, 25], [1000, 50], [5000, 250]]},
+    "trades": {"pool": "request", "weight": 25},
+    "aggTrades": {"pool": "request", "weight": 4},
+    "klines": {"pool": "request", "weight": 2},
+    "uiKlines": {"pool": "request", "weight": 2},
+    "avgPrice": {"pool": "request", "weight": 2},
+    "ticker/24hr": {"pool": "request", "tiers": [[20, 2], [100, 40], [5000, 80]], "all": 80},
+    "ticker/tradingDay": {"pool": "request", "each": 4, "max": 200},
+    "ticker": {"pool": "request", "each": 4, "max": 200},
+    "ticker/price": {"pool": "request", "tiers": [[1, 2], [5000, 4]], "all": 4},
+    "ticker/bookTicker": {"pool": "request", "tiers": [[1, 2], [5000, 4]], "all": 4}
+  },
+  "ws-api": {
+    "dial": {"service": true, "charges": [{"pool": "handshake", "connections": 1}, {"pool": "request", "weight": 2, "raw": 1}]},
+    "ping": {"pool": "request", "weight": 1, "service": true},
+    "time": {"pool": "request", "weight": 1, "service": true},
+    "exchangeInfo": {"pool": "request", "weight": 20, "service": true},
+    "depth": {"pool": "request", "tiers": [[100, 5], [500, 25], [1000, 50], [5000, 250]]},
+    "trades.recent": {"pool": "request", "weight": 25},
+    "trades.historical": {"pool": "request", "weight": 25},
+    "trades.aggregate": {"pool": "request", "weight": 4},
+    "klines": {"pool": "request", "weight": 2},
+    "uiKlines": {"pool": "request", "weight": 2},
+    "avgPrice": {"pool": "request", "weight": 2},
+    "referencePrice": {"pool": "request", "weight": 2},
+    "executionRules": {"pool": "request", "weight": 2},
+    "ticker.24hr": {"pool": "request", "tiers": [[20, 2], [100, 40], [5000, 80]], "all": 80},
+    "ticker.tradingDay": {"pool": "request", "each": 4, "max": 200},
+    "ticker": {"pool": "request", "each": 4, "max": 200},
+    "ticker.price": {"pool": "request", "tiers": [[1, 2], [5000, 4]], "all": 4},
+    "ticker.book": {"pool": "request", "tiers": [[1, 2], [5000, 4]], "all": 4}
+  },
+  "data-stream": {
+    "dial": {"charges": [{"pool": "handshake", "connections": 1}]}
+  }
+}

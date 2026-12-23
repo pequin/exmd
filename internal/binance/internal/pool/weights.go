@@ -88,7 +88,7 @@ func (r *record) prepare(l limits) error {
 		}
 		slices.SortFunc(r.Charges, func(a, b charge) int { return cmp.Compare(a.Pool, b.Pool) })
 		for i, c := range r.Charges {
-			if _, ok := l[c.Pool]; !ok {
+			if _, ok := l.Pools[c.Pool]; !ok {
 				return fmt.Errorf("no pool %q", c.Pool)
 			}
 			if i > 0 && r.Charges[i-1].Pool == c.Pool {
@@ -101,7 +101,7 @@ func (r *record) prepare(l limits) error {
 		return nil
 	}
 
-	pool, ok := l[r.Pool]
+	pool, ok := l.Pools[r.Pool]
 	if !ok {
 		return fmt.Errorf("no pool %q", r.Pool)
 	}

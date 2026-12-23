@@ -15,6 +15,7 @@
 package pool
 
 import (
+	"fmt"
 	"math"
 	"slices"
 	"time"
@@ -41,6 +42,11 @@ type Window struct {
 	Every   time.Duration
 	Limit   int
 	Sliding bool
+}
+
+// String is for the log: "6000 weight in 1m0s".
+func (w Window) String() string {
+	return fmt.Sprintf("%d %s in %v", w.Limit, w.Kind, w.Every)
 }
 
 // Cost is what one request or connection takes from a pool.

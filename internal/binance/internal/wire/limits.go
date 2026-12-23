@@ -30,8 +30,8 @@ var limitFields = Need("rateLimitType", "interval", "intervalNum", "limit").May(
 var errInterval = errors.New("unknown interval")
 
 // RateLimits reads the array rateLimits of exchangeInfo and of a WS-API reply:
-// the limits, and how much of them is used if the array tells. Limits that are
-// not on market data, such as ORDERS, are left out.
+// the limits, and how much of them is used if the array tells. The limits on
+// orders are left out.
 func (r *Reader) RateLimits() (windows []pool.Window, used []pool.Usage) {
 	for range r.Array() {
 		var w pool.Window
@@ -78,8 +78,10 @@ func kindOf(name []byte) pool.Kind {
 		return pool.Raw
 	case "CONNECTIONS":
 		return pool.Connections
-	default:
+	case "ORDERS":
 		return ""
+	default: // a new one: whoever gets it will say that it does not know it
+		return pool.Kind(name)
 	}
 }
 

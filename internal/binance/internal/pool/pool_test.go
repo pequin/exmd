@@ -146,7 +146,7 @@ func TestTurnOfMinute(t *testing.T) {
 			reply := m.serve(Cost{Weight: 600})
 			time.Sleep(200 * time.Millisecond)
 			ticket.Done(reply)
-			if err := s.SetLimits("request", "rest", []Window{weight1m}); err != nil {
+			if err := s.SetLimits("rest", withRaw([]Window{weight1m})); err != nil {
 				t.Fatal(err)
 			}
 			time.Sleep(time.Minute - time.Duration(int64(m.now())%int64(time.Minute)) - early)

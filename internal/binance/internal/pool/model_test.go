@@ -15,11 +15,15 @@
 package pool
 
 import (
+	"bytes"
 	"context"
+	"log/slog"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/pequin/exmd/internal/journal"
 	"github.com/pequin/exmd/internal/stamp"
 )
 
@@ -115,17 +119,24 @@ const (
     "day":     {"pool": "request", "each": 4, "max": 200},
     "funding": {"pool": "funding"}
   },
+  "rest2": {
+    "time":    {"pool": "request", "weight": 1, "service": true}
+  },
   "ws": {
     "dial":    {"charges": [{"pool": "request", "weight": 2, "raw": 1}, {"pool": "handshake", "connections": 1}]},
     "heavy":   {"charges": [{"pool": "request", "weight": 100, "raw": 1}, {"pool": "zone", "connections": 2}]}
   }
 }`
-	testLimits = `{
+	testLimits = `{"pools": {
   "request":   {"usage": "reply", "windows": [{"kind": "weight", "every": "1m", "limit": 600}, {"kind": "raw", "every": "5m", "limit": 700}]},
   "funding":   {"usage": "none", "fixed": true, "windows": [{"kind": "raw", "every": "5m", "limit": 50, "sliding": true}]},
   "handshake": {"usage": "none", "fixed": true, "windows": [{"kind": "connections", "every": "5m", "limit": 30, "sliding": true}]},
   "zone":      {"usage": "none", "fixed": true, "windows": [{"kind": "connections", "every": "5m", "limit": 1, "sliding": true}]}
-}`
+}, "hosts": {
+  "rest":  {"tells": {"weight": "request", "raw": "request"}},
+  "rest2": {"tells": {"weight": "request"}},
+  "ws":    {"tells": {"connections": "handshake"}, "socket": {"messages": 5, "every": "1s", "streams": 1024, "lifetime": "24h"}}
+}}`
 )
 
 var (
@@ -141,7 +152,7 @@ func depth(limit int) Call { return Call{"rest", "depth", limit} }
 
 func openSet(t testing.TB, change func(*Config)) *Set {
 	t.Helper()
-	cfg := Config{Weights: []byte(testWeights), Limits: []byte(testLimits)}
+	cfg := Config{Weights: []byte(testWeights), Limits: []byte(testLimits), Log: slog.New(slog.DiscardHandler)}
 	if change != nil {
 		change(&cfg)
 	}
@@ -164,9 +175,67 @@ func begin(t testing.TB, s *Set, m *model) {
 			windows = append(windows, w)
 		}
 	}
-	if err := s.SetLimits("request", "rest", windows); err != nil {
+	if err := s.SetLimits("rest", withRaw(windows)); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// withRaw adds the limit of requests, which the host rest always tells.
+func withRaw(windows []Window) []Window {
+	if !slices.ContainsFunc(windows, func(w Window) bool { return w.Kind == Raw }) {
+		windows = append(slices.Clone(windows), raw5m)
+	}
+	return windows
+}
+
+// Change is what the log says of a correction or of a file.
+type Change struct {
+	File, Name string
+	Old, New   int
+	Err        error
+}
+
+// collector is a slog.Handler that keeps the records.
+type collector struct {
+	mu      sync.Mutex
+	records []slog.Record
+	json    bytes.Buffer
+}
+
+func (c *collector) Enabled(context.Context, slog.Level) bool { return true }
+func (c *collector) WithAttrs([]slog.Attr) slog.Handler       { return c }
+func (c *collector) WithGroup(string) slog.Handler            { return c }
+func (c *collector) Handle(ctx context.Context, r slog.Record) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.records = append(c.records, r)
+	return slog.NewJSONHandler(&c.json, nil).Handle(ctx, r)
+}
+
+// take returns the records of an event since the last call.
+func (c *collector) take(event string) (found []map[string]slog.Value) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.records = slices.DeleteFunc(c.records, func(r slog.Record) bool {
+		if r.Message != event {
+			return false
+		}
+		m := map[string]slog.Value{}
+		r.Attrs(func(a slog.Attr) bool { m[a.Key] = a.Value; return true })
+		found = append(found, m)
+		return true
+	})
+	return found
+}
+
+func (c *collector) changes() (changes []Change) {
+	for _, m := range c.take(journal.Changed) {
+		changes = append(changes, Change{File: m["file"].String(), Name: m["what"].String(), Old: int(m["old"].Int64()), New: int(m["new"].Int64())})
+	}
+	for _, m := range c.take(journal.FileFailed) {
+		changes = append(changes, Change{File: m["file"].String(), Err: m["err"].Any().(error)})
+	}
+	return changes
 }
 
 // do makes a call that costs real on the exchange.

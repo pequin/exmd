@@ -57,7 +57,7 @@ func Response(status int, header func(name string) (string, bool), body []byte) 
 		return p, nil
 	}
 	e := parseError(status, body)
-	p.RetryAt = e.until
+	p.RetryAt, p.Code, p.Text = e.until, e.Code, e.Msg
 	return p, e
 }
 
@@ -233,7 +233,7 @@ func (r *Reader) Reply(msg []byte) (Reply, error) {
 			p.Result = r.Raw()
 		case "error":
 			p.Err = r.error()
-			p.Pool.RetryAt = p.Err.until
+			p.Pool.RetryAt, p.Pool.Code, p.Pool.Text = p.Err.until, p.Err.Code, p.Err.Msg
 			if p.Pool.Server = p.Err.server; !p.Pool.Server.IsZero() {
 				p.Pool.Unit = time.Millisecond
 			}

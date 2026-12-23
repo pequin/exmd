@@ -361,8 +361,13 @@ func TestRateLimits(t *testing.T) {
 	}
 	r.Reset([]byte(strings.NewReplacer(`"MINUTE","intervalNum":1`, `"HOUR","intervalNum":2`, `"intervalNum":5`, `"intervalNum":3`).Replace(spot)))
 	windows, _ = r.RateLimits()
-	if r.End() != nil || windows[0].Every != 2*time.Hour || windows[1].Every != 3*time.Minute {
+	if r.End() != nil || len(windows) != 3 || windows[0].Every != 2*time.Hour || windows[1].Every != 3*time.Minute {
 		t.Errorf("other intervals: %v", windows)
+	}
+	r.Reset([]byte(strings.Replace(spot, `RAW_REQUESTS`, `BYTES`, 1)))
+	windows, _ = r.RateLimits()
+	if r.End() != nil || len(windows) != 3 || windows[1].Kind != "BYTES" {
+		t.Errorf("a new kind of limit: %v", windows)
 	}
 }
 
@@ -419,7 +424,7 @@ func TestBan(t *testing.T) {
 		{"a page", `<html>418</html>`, 0},
 	} {
 		p, e := Response(418, none, []byte(c.body))
-		if p.Status != 418 || p.RetryAt != c.want || e == nil || e.Status != 418 {
+		if p.Status != 418 || p.RetryAt != c.want || e == nil || e.Status != 418 || p.Code != e.Code || p.Text != e.Msg {
 			t.Errorf("%s: %+v, %v", c.name, p, e)
 		}
 	}
@@ -433,7 +438,7 @@ func TestBan(t *testing.T) {
 	// In WS-API as well, if data is not there.
 	var r Reader
 	p, err := r.Reply([]byte(`{"id":1,"status":418,"error":{"code":-1003,"msg":"Way too many requests; IP banned until 1659146400000."}}`))
-	if err != nil || p.Pool.RetryAt != until {
+	if err != nil || p.Pool.RetryAt != until || p.Pool.Code != -1003 || !strings.HasPrefix(p.Pool.Text, "Way too many") {
 		t.Errorf("WS-API: %+v, %v", p, err)
 	}
 }
