@@ -107,7 +107,7 @@ func TestOneAtATime(t *testing.T) {
 		time.Sleep(time.Minute)
 		mu.Lock()
 		defer mu.Unlock()
-		if got := strings.Join(order, " "); got != "a0 b1 a1 a2 a3 b-restore a-replace a-settle" {
+		if got := strings.Join(order, " "); got != "a0 b1 b-restore a1 a2 a3 a-replace a-settle" {
 			t.Errorf("order: %s", got)
 		}
 	})
@@ -128,6 +128,28 @@ func TestUrgent(t *testing.T) {
 		}
 		if n != 20 {
 			t.Errorf("%d of 20 have begun", n)
+		}
+	})
+}
+
+// TestTurns: many streams must move, and some have lost their second copy.
+func TestTurns(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, _ := start()
+		defer c.Close()
+		m := c.Join("binance")
+		got := ""
+		for range 5 {
+			m.Ask(Relieve, func(done func()) { got += "m"; done() })
+		}
+		for range 3 {
+			m.Ask(Restore, func(done func()) { got += "c"; done() })
+		}
+		m.Ask(Replace, func(done func()) { got += "r"; done() })
+		time.Sleep(10 * time.Second)
+		synctest.Wait()
+		if got != "mcmcmcmmr" {
+			t.Errorf("%s", got)
 		}
 	})
 }
@@ -192,7 +214,7 @@ func TestBurst(t *testing.T) {
 	for _, burst := range []struct {
 		name          string
 		bytes, behind int
-	}{{"traffic", 3_000_000, 0}, {"falling behind", 1_000_000, 5}} {
+	}{{"traffic", 4_000_000, 0}, {"falling behind", 1_000_000, 5}} {
 		synctest.Test(t, func(t *testing.T) {
 			c, l := start()
 			defer c.Close()
@@ -211,11 +233,13 @@ func TestBurst(t *testing.T) {
 				t.Fatal("steady traffic is a burst")
 			}
 			seconds(1, burst.bytes, burst.behind)
+			seconds(1, 1_000_000, 0)
+			seconds(3, burst.bytes, 0)
 			seconds(5, 1_000_000, 0)
 			if c.State() != Calm {
 				t.Errorf("%s: a single second is a burst", burst.name)
 			}
-			seconds(4, burst.bytes, burst.behind)
+			seconds(7, burst.bytes, burst.behind)
 			if a.State() != Burst {
 				t.Fatalf("%s: not a burst", burst.name)
 			}
@@ -223,8 +247,12 @@ func TestBurst(t *testing.T) {
 			for _, p := range []Priority{Settle, Replace, Restore, Relieve} {
 				b.Ask(p, func(done func()) { got = append(got, p.String()); done() })
 			}
-			seconds(120, burst.bytes, burst.behind)
-			if !slices.Equal(got, []string{"relieve"}) {
+			seconds(50, burst.bytes, burst.behind)
+			during := []string{"relieve"}
+			if burst.behind == 0 {
+				during = []string{"relieve", "restore"}
+			}
+			if !slices.Equal(got, during) {
 				t.Errorf("%s: during the burst: %q", burst.name, got)
 			}
 			seconds(50, 1_000_000, 0)
@@ -279,6 +307,70 @@ func TestSlowGrowth(t *testing.T) {
 		time.Sleep(5 * time.Second)
 		if c.State() != Calm {
 			t.Error("a burst of connections that are closed")
+		}
+	})
+}
+
+// TestOwnConnections: we open as many connections again, for the second copies.
+// That is twice the traffic, but not a burst.
+func TestOwnConnections(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, _ := start()
+		defer c.Close()
+		m := c.Join("binance")
+		all := []lines{open(m, 5)}
+		for i := range 600 {
+			if i%60 == 59 {
+				all = append(all, open(m, 5))
+			}
+			for _, l := range all {
+				l.report(1_000_000, 0)
+			}
+			time.Sleep(time.Second)
+			if c.State() != Calm {
+				t.Fatalf("%v after %d s", c.State(), i)
+			}
+		}
+	})
+}
+
+// TestNoBurst: traffic that grows a lot, and yet it means nothing.
+func TestNoBurst(t *testing.T) {
+	for name, traffic := range map[string]func(second int) int{
+		"the streams of a new connection come one by one": func(i int) int { return min(1_000+i*i*2_000, 1_000_000) },
+		"hardly any": func(i int) int { return map[bool]int{true: 1_000, false: 150_000}[i < 200] },
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			c, _ := start()
+			defer c.Close()
+			l := open(c.Join("binance"), 5)
+			for i := range 400 {
+				l.report(traffic(i), 0)
+				time.Sleep(time.Second)
+				if c.State() != Calm {
+					t.Fatalf("%s: %v after %d s", name, c.State(), i)
+				}
+			}
+		})
+	}
+}
+
+// TestNewUsual: the traffic has grown for good. That is not a burst for ever.
+func TestNewUsual(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, _ := start()
+		defer c.Close()
+		l := open(c.Join("binance"), 5)
+		took := 0
+		for i := range 1200 {
+			l.report(map[bool]int{true: 1_000_000, false: 4_000_000}[i < 400], 0)
+			time.Sleep(time.Second)
+			if c.State() == Burst {
+				took++
+			}
+		}
+		if c.State() != Calm || took < 90 || took > 400 {
+			t.Errorf("%v in the end, %d s of burst", c.State(), took)
 		}
 	})
 }

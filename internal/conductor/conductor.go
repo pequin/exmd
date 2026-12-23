@@ -21,7 +21,8 @@
 // like to move. There is one Conductor for the whole process, and whoever is
 // going to do such a thing asks it first. It lets one do it at a time, the most
 // urgent first and in turn between the exchanges, and in a burst it lets only
-// that through which saves data.
+// that through which saves data. Second copies are opened as long as hardly any
+// connection is behind.
 //
 // It also watches the machine. If the processor or the memory runs short, it
 // says so (Tight), and those who can do with less let go of it.
@@ -76,6 +77,18 @@ const (
 
 	// quietFor is how long all must be well before a burst counts as over.
 	quietFor = time.Minute
+
+	// It is a burst if for floodFor seconds there is flood times the usual
+	// traffic, or for delayFor seconds more than a third of the connections is
+	// behind. For a second or two the traffic of a quiet market is often more
+	// than twice the usual. A connection counts for the traffic from the second
+	// learned on: a new one, that we have opened ourselves, is not a burst.
+	flood    = 3
+	floodFor = 5
+	delayFor = 2
+	learned  = 60
+	little   = 200_000 // bytes a second, that never are a burst
+	few      = 4       // connections, of which too little can be told
 )
 
 // Conductor is the one for the whole process. Create it with New.
@@ -89,19 +102,22 @@ type Conductor struct {
 	wake    chan struct{}
 	members []*Member
 	turn    int // the member that is asked first
-	running *request
-	until   time.Time // the end of the lease of running
-	next    time.Time // the end of the pause
-	state   State
-	bad     time.Time // when something was wrong last
+
+	// There may be a lot to relieve at once, and meanwhile streams that have
+	// lost a copy would live on the other one. So these two take turns.
+	relieved bool
+	running  *request
+	until    time.Time // the end of the lease of running
+	next     time.Time // the end of the pause
+	state    State
+	bad      time.Time // when something was wrong last
 
 	connections map[*Connection]struct{}
 
-	// The traffic there usually is.
-	second  time.Time // when it was looked at last
-	usual   float64   // bytes a second
-	seconds int       // how many have gone into usual
-	strikes int       // seconds in a row that look like a burst
+	second  time.Time // when the traffic was looked at last
+	floods  int       // seconds in a row with too much traffic
+	delays  int       // and with too many connections behind
+	keepsUp bool      // hardly any connection is behind now
 }
 
 type request struct {
@@ -184,9 +200,11 @@ func (m *Member) Ask(p Priority, start func(done func())) (cancel func()) {
 
 // Connection is what the conductor knows of one connection.
 type Connection struct {
-	c      *Conductor
-	rate   float64
-	behind bool
+	c       *Conductor
+	rate    float64
+	behind  bool
+	usual   float64 // bytes a second
+	seconds int     // how many have gone into usual
 }
 
 // Connection adds a connection to those that are watched. Close it at its end.
@@ -272,10 +290,20 @@ func (c *Conductor) pick(now time.Time) *request {
 		return nil
 	}
 	last := Settle
-	if c.state != Calm {
+	switch {
+	case c.state == Burst && c.keepsUp:
+		last = Restore // more copies are more than ever worth it
+	case c.state != Calm:
 		last = Relieve
 	}
-	for p := Relieve; p <= last; p++ {
+	order := [...]Priority{Relieve, Restore, Replace, Settle}
+	if c.relieved {
+		order[0], order[1] = Restore, Relieve
+	}
+	for _, p := range order {
+		if p > last {
+			continue
+		}
 		for i := range c.members {
 			at := (c.turn + i) % len(c.members)
 			m := c.members[at]
@@ -287,6 +315,7 @@ func (c *Conductor) pick(now time.Time) *request {
 				}
 				c.turn = at + 1
 				c.running, c.until = r, now.Add(lease)
+				c.relieved = p == Relieve
 				return r
 			}
 		}
@@ -302,24 +331,25 @@ func (c *Conductor) watch(now time.Time) {
 	defer c.mu.Unlock()
 	if now.Sub(c.second) >= time.Second {
 		c.second = now
-		rate, behind := 0.0, 0
+		rate, usual, behind := 0.0, 0.0, 0
 		for x := range c.connections {
-			rate += x.rate
+			if x.seconds >= learned {
+				rate += x.rate
+				usual += x.usual
+			}
 			if x.behind {
 				behind++
 			}
 		}
-		if c.surge(rate, behind) {
-			c.strikes++
-		} else {
-			c.strikes = 0
-			// Bursts do not make themselves usual.
-			c.seconds = min(c.seconds+1, 300)
-			c.usual += (rate - c.usual) / float64(c.seconds)
+		strike(&c.floods, rate > little && rate > flood*usual)
+		strike(&c.delays, len(c.connections) >= few && behind*3 > len(c.connections))
+		c.keepsUp = behind*10 <= len(c.connections)
+		for x := range c.connections {
+			x.learn(c.floods > 0)
 		}
-		if c.strikes >= 2 {
+		if c.floods >= floodFor || c.delays >= delayFor {
 			c.bad = now
-			c.turnTo(Burst, "traffic", int(rate), "usual", int(c.usual), "connections", len(c.connections), "behind", behind)
+			c.turnTo(Burst, "traffic", int(rate), "usual", int(usual), "connections", len(c.connections), "behind", behind)
 		}
 	}
 	if short.processor || short.memory {
@@ -340,12 +370,22 @@ func (c *Conductor) turnTo(s State, why ...any) {
 	c.state = s
 }
 
-// surge reports whether it looks like a burst now.
-func (c *Conductor) surge(rate float64, behind int) bool {
-	const (
-		few     = 4       // connections, of which too little can be told
-		little  = 200_000 // bytes a second, that never are a burst
-		learned = 60      // seconds, to know what is usual
-	)
-	return len(c.connections) >= few && behind*3 > len(c.connections) || c.seconds >= learned && rate > little && rate > 2*c.usual
+// learn takes the traffic of this second into what is usual. In a burst that
+// goes slowly, but it does: if there is four times the traffic for good, that is
+// usual after a minute or so.
+func (x *Connection) learn(burst bool) {
+	const usually, slowly = 300, 600
+	x.seconds = min(x.seconds+1, usually)
+	n := x.seconds
+	if burst && n >= learned {
+		n = slowly
+	}
+	x.usual += (x.rate - x.usual) / float64(n)
+}
+
+// strike counts how many times in a row something has been so.
+func strike(n *int, yes bool) {
+	if *n++; !yes {
+		*n = 0
+	}
 }
