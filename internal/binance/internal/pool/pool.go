@@ -17,6 +17,7 @@ package pool
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 	"time"
@@ -31,7 +32,8 @@ var (
 	// time left for another way.
 	ErrExhausted = errors.New("pool: the limit is used up")
 
-	// ErrBanned: the exchange has banned the IP (status 418).
+	// ErrBanned: the exchange has banned the IP (status 418). The error is a
+	// *BanError, which knows until when.
 	ErrBanned = errors.New("pool: the exchange has banned this address")
 
 	// ErrClosed: the limits have not been received from the exchange yet.
@@ -41,6 +43,19 @@ var (
 	ErrTooHeavy = errors.New("pool: the request is heavier than the limit")
 )
 
+// BanError is ErrBanned with the moment when the ban ends. Until then every
+// request is refused at once: a ban lasts up to three days, and a request sent
+// during it makes it longer.
+type BanError struct {
+	Until time.Time // of the monotonic clock of the process
+}
+
+func (e *BanError) Error() string {
+	return fmt.Sprintf("%v for %v more", ErrBanned, max(0, time.Until(e.Until)).Round(time.Second))
+}
+
+func (e *BanError) Is(target error) bool { return target == ErrBanned }
+
 const (
 	statusTooMany = 429
 	statusBanned  = 418
@@ -49,6 +64,10 @@ const (
 	// the exchange is two minutes.
 	defaultPause = time.Minute
 	defaultBan   = 2 * time.Minute
+
+	// The end of a ban is told in whole seconds, maybe rounded down, and a
+	// request that comes too early makes the ban longer.
+	banMargin = time.Second
 )
 
 // Reply is what the exchange says about the limits in a reply.
@@ -59,8 +78,9 @@ type Reply struct {
 	Server stamp.Time    // the time of the exchange; 0 if the reply has none
 	Unit   time.Duration // the precision of Server
 
-	// How long to wait after 429 and 418. REST tells how long, WS-API until
-	// what moment of the exchange.
+	// How long to wait after 429 and 418. The header of REST tells how long,
+	// WS-API and the text of a ban until what moment of the exchange. If both
+	// are here, the longer one holds.
 	RetryAfter time.Duration
 	RetryAt    stamp.Time
 }
@@ -229,7 +249,7 @@ func (p *pool) charge(cost Cost, service bool) (time.Duration, error) {
 	now := time.Now()
 	p.blocked = time.Time{}
 	if now.Before(p.banned) {
-		return 0, ErrBanned
+		return 0, &BanError{p.banned}
 	}
 	if wait := p.paused.Sub(now); !p.paused.IsZero() && wait > 0 {
 		return wait, nil
@@ -292,13 +312,9 @@ func (h *hold) refund() {
 
 // done settles the request and lets the next one in. r is nil if there was no
 // reply. It returns the weight that the exchange has charged for the request;
-// ok is false if that cannot be told.
-func (h *hold) done(sent time.Time, r *Reply) (weight int, ok bool) {
+// ok is false if that cannot be told. The clock has seen the reply already.
+func (h *hold) done(now time.Time, r *Reply) (weight int, ok bool) {
 	p := h.pool
-	now := time.Now()
-	if r != nil {
-		p.clock.Observe(sent, now, r.Server, r.Unit)
-	}
 	_, latest, timed := p.clock.Now()
 
 	p.mu.Lock()
@@ -416,6 +432,8 @@ func (p *pool) pause(r *Reply) time.Duration {
 		}
 	}
 	switch {
+	case wait > 0 && r.Status == statusBanned:
+		return wait + banMargin
 	case wait > 0:
 		return wait
 	case r.Status == statusBanned:
@@ -431,8 +449,9 @@ func (p *pool) ban(until time.Time) {
 	if until.After(p.banned) {
 		p.banned = until
 	}
+	until = p.banned
 	p.mu.Unlock()
-	p.dismiss(ErrBanned, func(*waiter) bool { return true })
+	p.dismiss(&BanError{until}, func(*waiter) bool { return true })
 	p.notify()
 }
 

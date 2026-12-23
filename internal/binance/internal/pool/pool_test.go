@@ -493,7 +493,7 @@ func TestTooManyAndBan(t *testing.T) {
 		var wg sync.WaitGroup
 		for range 3 {
 			wg.Go(func() {
-				if _, err := s.Acquire(t.Context(), depth(100)); err != ErrBanned {
+				if _, err := s.Acquire(t.Context(), depth(100)); !errors.Is(err, ErrBanned) {
 					t.Errorf("in the queue: %v", err)
 				}
 			})
@@ -501,21 +501,87 @@ func TestTooManyAndBan(t *testing.T) {
 		synctest.Wait()
 		ticket.Done(Reply{Status: 418, RetryAfter: 2 * time.Minute})
 		wg.Wait()
-		if _, err := s.Acquire(t.Context(), Call{Host: "rest", Name: "funding"}); err != ErrBanned {
+		if _, err := s.Acquire(t.Context(), Call{Host: "rest", Name: "funding"}); !errors.Is(err, ErrBanned) {
 			t.Errorf("another pool: %v", err)
 		}
-		time.Sleep(2 * time.Minute)
+		time.Sleep(2*time.Minute + banMargin)
 		wait()
 
 		// A ban that does not say how long it is lasts for the shortest one.
 		answer(Reply{Status: 418})
 		time.Sleep(defaultBan - time.Second)
-		if _, err := s.Acquire(t.Context(), depth(100)); err != ErrBanned {
+		if _, err := s.Acquire(t.Context(), depth(100)); !errors.Is(err, ErrBanned) {
 			t.Errorf("a ban that says nothing: %v", err)
 		}
 		time.Sleep(time.Second)
 		wait()
 	})
+}
+
+// TestBanLasts: a ban lasts as long as the exchange says, whichever way it says
+// it, and even if the ban is the first thing we hear from it: the process may
+// have been started anew because of the ban.
+func TestBanLasts(t *testing.T) {
+	const long = 71 * time.Hour
+	for _, c := range []struct {
+		name  string
+		reply func(m *model) Reply
+		want  time.Duration
+	}{
+		{"for how long", func(m *model) Reply { return Reply{RetryAfter: long} }, long},
+		{"until when", func(m *model) Reply {
+			return Reply{Server: m.now() / 1e6 * 1e6, Unit: time.Millisecond, RetryAt: m.now() + stamp.Time(long)}
+		}, long},
+		{"until when, with the time in seconds", func(m *model) Reply {
+			return Reply{Server: m.now() / 1e9 * 1e9, Unit: time.Second, RetryAt: m.now() + stamp.Time(long)}
+		}, long},
+		{"both", func(m *model) Reply {
+			return Reply{RetryAfter: time.Hour, Server: m.now(), Unit: 1, RetryAt: m.now() + stamp.Time(long)}
+		}, long},
+		{"nothing", func(m *model) Reply { return Reply{} }, defaultBan},
+		{"until when, but the time is not known", func(m *model) Reply { return Reply{RetryAt: m.now() + stamp.Time(long)} }, defaultBan},
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			m := newModel(5*time.Hour, 0, weight1m)
+			s := openSet(t, nil)
+			ticket, err := s.Acquire(t.Context(), timeCall)
+			if err != nil {
+				t.Fatal(err)
+			}
+			time.Sleep(100 * time.Millisecond)
+			reply := c.reply(m)
+			reply.Status = 418
+			ends := time.Now().Add(c.want)
+			time.Sleep(100 * time.Millisecond)
+			ticket.Done(reply)
+
+			_, err = s.Acquire(t.Context(), timeCall)
+			ban, ok := errors.AsType[*BanError](err)
+			if !ok || !errors.Is(err, ErrBanned) {
+				t.Fatalf("%s: %v", c.name, err)
+			}
+			// Never early; late by the margin and by how far the clocks may
+			// diverge in three days.
+			if late := ban.Until.Sub(ends); late < 0 || late > 5*time.Minute {
+				t.Errorf("%s: the ban ends %v after it does", c.name, late)
+			}
+			if late := ban.Until.Sub(ends); c.want == long && late < banMargin {
+				t.Errorf("%s: the ban ends %v after it does, that may be too early", c.name, late)
+			}
+			time.Sleep(time.Until(ban.Until) - time.Millisecond)
+			if _, err := s.Acquire(t.Context(), timeCall); !errors.Is(err, ErrBanned) {
+				t.Errorf("%s: before the end: %v", c.name, err)
+			}
+			time.Sleep(time.Millisecond)
+			if ticket, err = s.Acquire(t.Context(), timeCall); err != nil {
+				t.Fatalf("%s: after the end: %v", c.name, err)
+			}
+			ticket.Lost()
+		})
+	}
+	if text := (&BanError{time.Now().Add(90 * time.Minute)}).Error(); text != "pool: the exchange has banned this address for 1h30m0s more" {
+		t.Error(text)
+	}
 }
 
 // TestForeign: other processes of the same IP use the limit, too. The replies

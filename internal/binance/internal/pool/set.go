@@ -146,11 +146,17 @@ func (s *Set) Acquire(ctx context.Context, call Call) (*Ticket, error) {
 // Done ends the request with the reply of the exchange, an error reply too.
 func (t *Ticket) Done(r Reply) {
 	t.once.Do(func() {
+		now := time.Now()
+		for _, h := range t.holds {
+			// First of all: the end of a ban may be told by this clock, and
+			// this may be the first reply there is.
+			h.pool.clock.Observe(t.sent, now, r.Server, r.Unit)
+		}
 		if r.Status == statusBanned {
 			t.set.ban(t.holds, &r)
 		}
 		for _, h := range t.holds {
-			weight, ok := h.done(t.sent, &r)
+			weight, ok := h.done(now, &r)
 			if ok && r.Status >= 200 && r.Status < 300 {
 				t.set.measured(t.call, weight)
 			}
@@ -163,7 +169,7 @@ func (t *Ticket) Done(r Reply) {
 func (t *Ticket) Lost() {
 	t.once.Do(func() {
 		for _, h := range t.holds {
-			h.done(t.sent, nil)
+			h.done(time.Now(), nil)
 		}
 	})
 }

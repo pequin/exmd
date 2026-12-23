@@ -292,10 +292,10 @@ func TestReplies(t *testing.T) {
 		err    *Error
 	}{
 		{"wsapi.jsonl", 0, 1, 200, used(8), minute(6000), nil},
-		{"wsapi.jsonl", 5, 6, 400, used(78), minute(6000), &Error{400, -1121, "Invalid symbol."}},
-		{"wsapi.jsonl", 7, 0, 400, used(82), minute(6000), &Error{400, -1135, "Invalid JSON request."}},
+		{"wsapi.jsonl", 5, 6, 400, used(78), minute(6000), &Error{Status: 400, Code: -1121, Msg: "Invalid symbol."}},
+		{"wsapi.jsonl", 7, 0, 400, used(82), minute(6000), &Error{Status: 400, Code: -1135, Msg: "Invalid JSON request."}},
 		{"wsfapi.jsonl", 1, 2, 200, used(8), minute(2400), nil},
-		{"wsfapi.jsonl", 5, 6, 404, nil, nil, &Error{404, -5000, "Method /fapi/v1/nope is invalid"}},
+		{"wsfapi.jsonl", 5, 6, 404, nil, nil, &Error{Status: 404, Code: -5000, Msg: "Method /fapi/v1/nope is invalid"}},
 	} {
 		var r Reader
 		p, err := r.Reply(lines(t, c.file)[c.line])
@@ -309,7 +309,7 @@ func TestReplies(t *testing.T) {
 	const banned = `{"id":"x","status":418,"error":{"code":-1003,"msg":"Way too much request weight used; IP banned until 1659146400000.","data":{"serverTime":1659142907531,"retryAfter":1659146400000}},"rateLimits":[{"rateLimitType":"REQUEST_WEIGHT","interval":"MINUTE","intervalNum":1,"limit":6000,"count":2411}]}`
 	var r Reader
 	p, err := r.Reply([]byte(strings.Replace(banned, `"x"`, `7`, 1)))
-	if err != nil || p.ID != 7 || p.Pool.Status != 418 || p.Pool.RetryAt != 1659146400000e6 || !slices.Equal(p.Pool.Used, used(2411)) || p.Err.Code != -1003 {
+	if err != nil || p.ID != 7 || p.Pool.Status != 418 || p.Pool.RetryAt != 1659146400000e6 || p.Pool.Server != 1659142907531e6 || p.Pool.Unit != time.Millisecond || !slices.Equal(p.Pool.Used, used(2411)) || p.Err.Code != -1003 {
 		t.Errorf("a ban: %+v, %v", p, err)
 	}
 
@@ -366,7 +366,7 @@ func TestRateLimits(t *testing.T) {
 	}
 }
 
-func TestHeader(t *testing.T) {
+func TestLimitsOf(t *testing.T) {
 	header := func(h map[string]string) func(string) (string, bool) {
 		return func(name string) (string, bool) {
 			for k, v := range h {
@@ -393,9 +393,48 @@ func TestHeader(t *testing.T) {
 		{"nonsense", 418, map[string]string{"Retry-After": "99999999999999", "Date": "yesterday", "x-mbx-used-weight-1m": "many"}, pool.Reply{Status: 418}},
 		{"nothing", 502, nil, pool.Reply{Status: 502}},
 	} {
-		if got := Header(c.status, header(c.header)); !reflect.DeepEqual(got, c.want) {
+		if got := limitsOf(c.status, header(c.header)); !reflect.DeepEqual(got, c.want) {
 			t.Errorf("%s: %+v, want %+v", c.name, got, c.want)
 		}
+	}
+}
+
+// TestBan: the end of a ban is found wherever the exchange tells it.
+func TestBan(t *testing.T) {
+	const until = stamp.Time(1659146400000e6)
+	none := func(string) (string, bool) { return "", false }
+	for _, c := range []struct {
+		name, body string
+		want       stamp.Time
+	}{
+		{"futures", `{"code":-1003,"msg":"Way too many requests; IP(1.2.3.4) banned until 1659146400000. Please use the websocket for live updates to avoid bans."}`, until},
+		{"futures, briefly", `{"code":-1003,"msg":"Way too many requests; IP banned until 1659146400000"}`, until},
+		{"Spot", `{"code":-1003,"msg":"Way too much request weight used; IP banned until 1659146400000. Please use WebSocket Streams for live updates to avoid bans."}`, until},
+		{"data is more exact", `{"code":-1003,"msg":"IP banned until 1.","data":{"retryAfter":1659146400000}}`, until},
+		{"data first", `{"data":{"retryAfter":1659146400000},"code":-1003,"msg":"IP banned until 1."}`, until},
+		{"not a number", `{"code":-1003,"msg":"IP banned until tomorrow."}`, 0},
+		{"too large", `{"code":-1003,"msg":"IP banned until 1659146400000000000."}`, 0},
+		{"far too large", `{"code":-1003,"msg":"IP banned until 99999999999999999999."}`, 0},
+		{"does not tell", `{"code":-1003,"msg":"Too many requests."}`, 0},
+		{"a page", `<html>418</html>`, 0},
+	} {
+		p, e := Response(418, none, []byte(c.body))
+		if p.Status != 418 || p.RetryAt != c.want || e == nil || e.Status != 418 {
+			t.Errorf("%s: %+v, %v", c.name, p, e)
+		}
+	}
+	header := func(name string) (string, bool) { return "120", name == "Retry-After" }
+	if p, e := Response(429, header, nil); p.RetryAfter != 2*time.Minute || e == nil {
+		t.Errorf("429: %+v, %v", p, e)
+	}
+	if p, e := Response(200, none, []byte(`{}`)); p.Status != 200 || e != nil {
+		t.Errorf("200: %+v, %v", p, e)
+	}
+	// In WS-API as well, if data is not there.
+	var r Reader
+	p, err := r.Reply([]byte(`{"id":1,"status":418,"error":{"code":-1003,"msg":"Way too many requests; IP banned until 1659146400000."}}`))
+	if err != nil || p.Pool.RetryAt != until {
+		t.Errorf("WS-API: %+v, %v", p, err)
 	}
 }
 
@@ -406,13 +445,13 @@ func TestError(t *testing.T) {
 		want   Error
 		text   string
 	}{
-		{400, `{"code":-1121,"msg":"Invalid symbol."}`, Error{400, -1121, "Invalid symbol."}, "binance: Invalid symbol. (code -1121, status 400)"},
-		{400, `{"msg":"Invalid data sent for a parameter.","code":-1130}`, Error{400, -1130, "Invalid data sent for a parameter."}, "binance: Invalid data sent for a parameter. (code -1130, status 400)"},
+		{400, `{"code":-1121,"msg":"Invalid symbol."}`, Error{Status: 400, Code: -1121, Msg: "Invalid symbol."}, "binance: Invalid symbol. (code -1121, status 400)"},
+		{400, `{"msg":"Invalid data sent for a parameter.","code":-1130}`, Error{Status: 400, Code: -1130, Msg: "Invalid data sent for a parameter."}, "binance: Invalid data sent for a parameter. (code -1130, status 400)"},
 		{404, "<html>\n<head><title>404 Not Found</title></head>", Error{Status: 404}, "binance: status 404"},
 		{502, ``, Error{Status: 502}, "binance: status 502"},
-		{400, `{"code":-1,"msg":"x","data":"y"}`, Error{400, -1, "x"}, "binance: x (code -1, status 400)"},
+		{400, `{"code":-1,"msg":"x","data":"y"}`, Error{Status: 400, Code: -1, Msg: "x"}, "binance: x (code -1, status 400)"},
 	} {
-		if e := ParseError(c.status, []byte(c.body)); *e != c.want || e.Error() != c.text {
+		if e := parseError(c.status, []byte(c.body)); *e != c.want || e.Error() != c.text {
 			t.Errorf("%s: %+v, %q", c.body, *e, e.Error())
 		}
 	}

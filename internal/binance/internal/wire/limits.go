@@ -118,10 +118,9 @@ var usedHeaders = []struct {
 	{"X-Mbx-Used-Weight-1d", 24 * time.Hour},
 }
 
-// Header reads what a REST reply says about the limits. header returns a
-// header by its name, as the method Header of rscl.Response does. A header that
-// is absent or makes no sense is as good as none.
-func Header(status int, header func(name string) (string, bool)) pool.Reply {
+// limitsOf reads the headers of a REST reply. One that makes no sense is as
+// good as none.
+func limitsOf(status int, header func(name string) (string, bool)) pool.Reply {
 	p := pool.Reply{Status: status}
 	for _, h := range usedHeaders {
 		if n, ok := number(header, h.name); ok { // -1: the exchange does not tell

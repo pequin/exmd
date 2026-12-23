@@ -17,6 +17,9 @@ package wire
 import (
 	"encoding/json/v2"
 	"fmt"
+	"strconv"
+	"strings"
+	"time"
 
 	"github.com/pequin/exmd/internal/binance/internal/pool"
 	"github.com/pequin/exmd/internal/stamp"
@@ -27,6 +30,8 @@ type Error struct {
 	Status int    // of HTTP and WS-API; 0 on a stream connection, which has none
 	Code   int    // -1121
 	Msg    string // "Invalid symbol."; empty if the reply is not from the API but, say, a page of a proxy
+
+	server, until stamp.Time // what it says of the time now and of when to come again; 0: nothing
 }
 
 func (e *Error) Error() string {
@@ -40,11 +45,26 @@ func (e *Error) Error() string {
 	}
 }
 
-// ParseError reads the body of a REST reply with a status other than 2xx.
-func ParseError(status int, body []byte) *Error {
+// Response reads what a reply of REST, or a refusal of a WebSocket handshake,
+// says about the limits, and the error unless the status is 2xx. header returns
+// a header by its name, as the method Header of rscl.Response does.
+//
+// The end of a ban comes in the header Retry-After, or in the text of the
+// error: the documentation of Spot promises both, that of futures the text.
+func Response(status int, header func(name string) (string, bool), body []byte) (pool.Reply, *Error) {
+	p := limitsOf(status, header)
+	if status >= 200 && status < 300 {
+		return p, nil
+	}
+	e := parseError(status, body)
+	p.RetryAt = e.until
+	return p, e
+}
+
+func parseError(status int, body []byte) *Error {
 	var r Reader
 	r.Reset(body)
-	e, _ := r.error()
+	e := r.error()
 	if r.End() != nil {
 		e = &Error{}
 	}
@@ -54,29 +74,58 @@ func ParseError(status int, body []byte) *Error {
 
 var (
 	errorFields = Need("code", "msg").May("data")
-	retryFields = new(Fields).May("retryAfter")
+	retryFields = new(Fields).May("serverTime", "retryAfter")
 )
 
-// error reads {"code":…,"msg":…}. until is the moment to wait for before the
-// next request, if the error tells.
-func (r *Reader) error() (e *Error, until stamp.Time) {
-	e = &Error{}
+// error reads {"code":…,"msg":…}.
+func (r *Reader) error() *Error {
+	e := &Error{}
 	for name := range r.Object(errorFields) {
 		switch name {
 		case "code":
 			e.Code = int(r.Int())
 		case "msg":
 			e.Msg = string(r.Text())
+			if e.until.IsZero() {
+				e.until = bannedUntil(e.Msg)
+			}
 		case "data": // depends on the code
 			if r.dec.PeekKind() != '{' {
 				continue
 			}
-			for range r.Object(retryFields) {
-				until = r.Milli()
+			for name := range r.Object(retryFields) {
+				switch name {
+				case "serverTime":
+					e.server = r.Milli()
+				case "retryAfter":
+					e.until = r.Milli()
+				}
 			}
 		}
 	}
-	return e, until
+	return e
+}
+
+// bannedUntil finds the end of a ban in the text of an error: "Way too many
+// requests; IP banned until 1659146400000." It returns 0 if there is none.
+func bannedUntil(msg string) stamp.Time {
+	_, rest, ok := strings.Cut(msg, "banned until ")
+	if !ok {
+		return 0
+	}
+	end := strings.IndexFunc(rest, func(c rune) bool { return c < '0' || c > '9' })
+	if end < 0 {
+		end = len(rest)
+	}
+	ms, err := strconv.ParseInt(rest[:end], 10, 64)
+	if err != nil {
+		return 0
+	}
+	until, err := stamp.Milli(ms)
+	if err != nil {
+		return 0
+	}
+	return until
 }
 
 // Message is what comes on a connection of streams: an event, or the answer to
@@ -113,7 +162,7 @@ func (r *Reader) Message(msg []byte) (Message, error) {
 			m.ID = r.id()
 		case "error":
 			m.Answer = true
-			m.Err, _ = r.error()
+			m.Err = r.error()
 
 		// The documentation of Spot shows errors without the "error" around.
 		case "code":
@@ -183,7 +232,11 @@ func (r *Reader) Reply(msg []byte) (Reply, error) {
 		case "result":
 			p.Result = r.Raw()
 		case "error":
-			p.Err, p.Pool.RetryAt = r.error()
+			p.Err = r.error()
+			p.Pool.RetryAt = p.Err.until
+			if p.Pool.Server = p.Err.server; !p.Pool.Server.IsZero() {
+				p.Pool.Unit = time.Millisecond
+			}
 		case "rateLimits":
 			p.Limits, p.Pool.Used = r.RateLimits()
 		case "event":
