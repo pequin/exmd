@@ -97,7 +97,7 @@ func TestRequests(t *testing.T) {
 			"no symbol":         func() (any, error) { return resttest.Do(c.Book(ctx, "", 5)) },
 			"no symbol, trades": func() (any, error) { return resttest.Do(c.Trades(ctx, "", 5)) },
 			"0 levels":          func() (any, error) { return resttest.Do(c.Book(ctx, "BTCUSDT", 0)) },
-			"5001 levels":       func() (any, error) { return resttest.Do(c.Book(ctx, "BTCUSDT", 5001)) },
+			"7501 levels":       func() (any, error) { return resttest.Do(c.Book(ctx, "BTCUSDT", 7501)) },
 			"1001 trades":       func() (any, error) { return resttest.Do(c.Trades(ctx, "BTCUSDT", 1001)) },
 		} {
 			x.Wrong(t, name, do)

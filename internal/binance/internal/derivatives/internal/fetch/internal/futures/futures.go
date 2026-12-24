@@ -18,7 +18,7 @@
 // Every method makes one request and returns what the exchange has replied, in
 // the types of package market. When to ask for what is up to the caller.
 //
-// The errors are those of Client.Read of package rest. rest.ErrArgument is one
+// The errors are those of Client.Read of package rest. wire.ErrArgument is one
 // that the exchange would refuse: it has not been asked.
 package futures
 
@@ -34,6 +34,7 @@ import (
 	"github.com/pequin/dnum"
 	"github.com/pequin/rscl"
 
+	"github.com/pequin/exmd/internal/binance/internal/derivatives/internal/reply"
 	"github.com/pequin/exmd/internal/binance/internal/pool"
 	"github.com/pequin/exmd/internal/binance/internal/rest"
 	"github.com/pequin/exmd/internal/binance/internal/wire"
@@ -207,20 +208,15 @@ func readSymbol(r *wire.Reader, fields *wire.Fields) (s Symbol, traded bool) {
 	return s, traded
 }
 
-// depths is how many levels of an order book the exchange gives.
-var depths = []int{5, 10, 20, 50, 100, 500, 1000}
-
 // Book is the order book now, levels of either side: 5, 10, 20, 50, 100, 500 or
 // 1000. Diffs of package stream go on from it: the first to apply is the one
 // with First <= Last of the Book <= Last. Orders for retail users are not in it.
 func (c *Client) Book(ctx context.Context, symbol string, levels int) (*market.Book, error) {
-	if !slices.Contains(depths, levels) {
-		return nil, fmt.Errorf("%w: %d levels, may be %v", rest.ErrArgument, levels, depths)
+	if err := reply.Levels(levels); err != nil {
+		return nil, err
 	}
 	return c.Levels(ctx, "depth", symbol, levels)
 }
-
-var bookFields = wire.Need("lastUpdateId", "E", "T", "bids", "asks")
 
 // Levels makes a request for an order book.
 func (c *Client) Levels(ctx context.Context, name, symbol string, levels int) (*market.Book, error) {
@@ -229,24 +225,7 @@ func (c *Client) Levels(ctx context.Context, name, symbol string, levels int) (*
 		return nil, err
 	}
 	q.Set("limit", strconv.Itoa(levels))
-	return c.rest.Read(ctx, c.request(name, levels, q), func(r *wire.Reader) *market.Book {
-		b := &market.Book{Symbol: symbol}
-		for name := range r.Object(bookFields) {
-			switch name {
-			case "lastUpdateId":
-				b.Last = r.Int()
-			case "E":
-				b.Event = r.Milli()
-			case "T":
-				b.Time = r.Milli()
-			case "bids":
-				b.Bids = r.Levels(make([]market.Level, 0, levels))
-			case "asks":
-				b.Asks = r.Levels(make([]market.Level, 0, levels))
-			}
-		}
-		return b
-	})
+	return c.rest.Read(ctx, c.request(name, levels, q), reply.Book(symbol, levels))
 }
 
 // taker tells who took liquidity from whether the buyer was in the book before.
@@ -314,7 +293,7 @@ func (c *Client) AggTrades(ctx context.Context, symbol string, from int64, limit
 		return nil, err
 	}
 	if from < 0 {
-		return nil, fmt.Errorf("%w: from %d", rest.ErrArgument, from)
+		return nil, fmt.Errorf("%w: from %d", wire.ErrArgument, from)
 	}
 	if from > 0 {
 		q.Set("fromId", number(from))
@@ -431,7 +410,7 @@ const step = 5 * time.Minute
 // just before the point that is too much.
 func Series(q *rscl.Query, from stamp.Time, limit int) error {
 	if from < 0 {
-		return fmt.Errorf("%w: from %v", rest.ErrArgument, from.Time())
+		return fmt.Errorf("%w: from %v", wire.ErrArgument, from.Time())
 	}
 	q.Set("period", "5m")
 	if from > 0 {
@@ -483,7 +462,7 @@ func (c *Client) Ratios(ctx context.Context, kind market.RatioKind, q *rscl.Quer
 		market.Accounts: "globalLongShortAccountRatio", market.TopAccounts: "topLongShortAccountRatio", market.TopPositions: "topLongShortPositionRatio",
 	}
 	if names[kind] == "" {
-		return nil, fmt.Errorf("%w: kind %d", rest.ErrArgument, kind)
+		return nil, fmt.Errorf("%w: kind %d", wire.ErrArgument, kind)
 	}
 	if err := Series(q, from, limit); err != nil {
 		return nil, err
@@ -521,7 +500,7 @@ var fundingFields = wire.Need("symbol", "fundingTime", "fundingRate", "markPrice
 // the one after it.
 func (c *Client) Fundings(ctx context.Context, q *rscl.Query, from stamp.Time, limit int) ([]market.Funding, error) {
 	if from < 0 {
-		return nil, fmt.Errorf("%w: from %v", rest.ErrArgument, from.Time())
+		return nil, fmt.Errorf("%w: from %v", wire.ErrArgument, from.Time())
 	}
 	if from > 0 {
 		q.Set("startTime", number(milli(from)))

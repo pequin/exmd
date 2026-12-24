@@ -317,6 +317,13 @@ func TestReplies(t *testing.T) {
 		t.Errorf("a ban: %+v, %v", p, err)
 	}
 
+	// In microseconds, as Spot may tell it if asked for them.
+	micro := strings.NewReplacer(`"x"`, `7`, `1659146400000`, `1659146400000000`, `1659142907531`, `1659142907531123`).Replace(banned)
+	p, err = r.Reply([]byte(micro))
+	if err != nil || p.Pool.RetryAt != 1659146400000e6 || p.Pool.Server != 1659142907531123e3 || p.Pool.Unit != time.Microsecond {
+		t.Errorf("a ban in microseconds: %+v, %v", p, err)
+	}
+
 	// A ban is a ban even if the rest cannot be read.
 	for _, broken := range []string{
 		strings.Replace(banned, `1659146400000}`, `1659146400000000000}`, 1),
@@ -419,6 +426,7 @@ func TestBan(t *testing.T) {
 		{"futures", `{"code":-1003,"msg":"Way too many requests; IP(1.2.3.4) banned until 1659146400000. Please use the websocket for live updates to avoid bans."}`, until},
 		{"futures, briefly", `{"code":-1003,"msg":"Way too many requests; IP banned until 1659146400000"}`, until},
 		{"Spot", `{"code":-1003,"msg":"Way too much request weight used; IP banned until 1659146400000. Please use WebSocket Streams for live updates to avoid bans."}`, until},
+		{"in microseconds", `{"code":-1003,"msg":"IP banned until 1659146400000000."}`, until},
 		{"data is more exact", `{"code":-1003,"msg":"IP banned until 1.","data":{"retryAfter":1659146400000}}`, until},
 		{"data first", `{"data":{"retryAfter":1659146400000},"code":-1003,"msg":"IP banned until 1."}`, until},
 		{"not a number", `{"code":-1003,"msg":"IP banned until tomorrow."}`, 0},

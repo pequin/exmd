@@ -17,6 +17,7 @@ package wire
 import (
 	"bytes"
 	"encoding/json/v2"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -33,8 +34,28 @@ type Error struct {
 	Code   int    // -1121
 	Msg    string // "Invalid symbol."; empty if the reply is not from the API but, say, a page of a proxy
 
-	server, until stamp.Time // what it says of the time now and of when to come again; 0: nothing
+	server, until stamp.Time    // what it says of the time now and of when to come again; 0: nothing
+	unit          time.Duration // the precision of server
 }
+
+var (
+	// ErrArgument: the exchange would refuse such a request, so it has not been
+	// sent. A refusal has its weight, too.
+	ErrArgument = errors.New("binance: wrong argument")
+
+	// ErrNoReply is what a TransportError has if nothing has gone wrong but
+	// that there was no reply in time.
+	ErrNoReply = errors.New("timeout")
+)
+
+// TransportError: there is no reply. The connection could not be opened, broke,
+// or was silent for too long, and so did the second one.
+type TransportError struct {
+	Err error // of the connection, the last one
+}
+
+func (e *TransportError) Error() string { return "binance: no reply: " + e.Err.Error() }
+func (e *TransportError) Unwrap() error { return e.Err }
 
 func (e *Error) Error() string {
 	switch {
@@ -45,6 +66,23 @@ func (e *Error) Error() string {
 	default:
 		return fmt.Sprintf("binance: %s (code %d, status %d)", e.Msg, e.Code, e.Status)
 	}
+}
+
+// Name returns an error unless there is a value: a symbol or a pair.
+func Name(what, value string) error {
+	if value == "" {
+		return fmt.Errorf("%w: no %s", ErrArgument, what)
+	}
+	return nil
+}
+
+// Limit returns an error unless n, how many records to return, is from 1 to
+// most.
+func Limit(n, most int) error {
+	if n < 1 || n > most {
+		return fmt.Errorf("%w: limit %d, may be from 1 to %d", ErrArgument, n, most)
+	}
+	return nil
 }
 
 // Response reads what a reply of REST, or a refusal of a WebSocket handshake,
@@ -61,6 +99,16 @@ func Response(status int, header func(name string) (string, bool), body []byte) 
 	e := parseError(status, body)
 	p.RetryAt, p.Code, p.Text = e.until, e.Code, e.Msg
 	return p, e
+}
+
+// Again reports whether the same request may succeed over another connection:
+// there was no reply, or the exchange does not work, status 5xx and 403.
+func Again(err error) bool {
+	if e, ok := errors.AsType[*Error](err); ok {
+		return e.Status >= 500 || e.Status == http.StatusForbidden
+	}
+	_, ok := errors.AsType[*TransportError](err)
+	return ok
 }
 
 // Limited reports whether the refusal is about the limits, status 429 or 418.
@@ -104,9 +152,9 @@ func (r *Reader) error() *Error {
 			for name := range r.Object(retryFields) {
 				switch name {
 				case "serverTime":
-					e.server = r.Milli()
+					e.server, e.unit = r.moment()
 				case "retryAfter":
-					e.until = r.Milli()
+					e.until, _ = r.moment()
 				}
 			}
 		}
@@ -125,15 +173,41 @@ func bannedUntil(msg string) stamp.Time {
 	if end < 0 {
 		end = len(rest)
 	}
-	ms, err := strconv.ParseInt(rest[:end], 10, 64)
+	n, err := strconv.ParseInt(rest[:end], 10, 64)
 	if err != nil {
 		return 0
 	}
-	until, err := stamp.Milli(ms)
+	until, _, err := moment(n)
 	if err != nil {
 		return 0
 	}
 	return until
+}
+
+// moment takes a time that is in milliseconds or in microseconds. The
+// documentation of Spot does not say in which a refusal is on a connection that
+// has asked for microseconds, and only a ban would show it. In milliseconds
+// numbers so large are of the year 5138.
+func moment(n int64) (stamp.Time, time.Duration, error) {
+	const micro = 1e14
+	if n >= micro {
+		t, err := stamp.Micro(n)
+		return t, time.Microsecond, err
+	}
+	t, err := stamp.Milli(n)
+	return t, time.Millisecond, err
+}
+
+func (r *Reader) moment() (stamp.Time, time.Duration) {
+	n := r.Int()
+	if r.err != nil {
+		return 0, 0
+	}
+	t, unit, err := moment(n)
+	if err != nil {
+		r.fail(err)
+	}
+	return t, unit
 }
 
 // Message is what comes on a connection of streams: an event, or the answer to
@@ -268,7 +342,7 @@ func (r *Reader) Reply(msg []byte) (Reply, error) {
 			p.Err = r.error()
 			p.Pool.RetryAt, p.Pool.Code, p.Pool.Text = p.Err.until, p.Err.Code, p.Err.Msg
 			if p.Pool.Server = p.Err.server; !p.Pool.Server.IsZero() {
-				p.Pool.Unit = time.Millisecond
+				p.Pool.Unit = p.Err.unit
 			}
 		case "rateLimits":
 			p.Limits, p.Pool.Used = r.RateLimits()
@@ -283,6 +357,17 @@ func (r *Reader) Reply(msg []byte) (Reply, error) {
 		r.failAt("/status", errMissing)
 	}
 	return p, r.End()
+}
+
+var timeFields = Need("serverTime")
+
+// ServerTime reads the result of the method time, and what the precision of it
+// is.
+func (r *Reader) ServerTime() (t stamp.Time, unit time.Duration) {
+	for range r.Object(timeFields) {
+		t, unit = r.moment()
+	}
+	return t, unit
 }
 
 // Request makes a message for the exchange: SUBSCRIBE with a list of streams,

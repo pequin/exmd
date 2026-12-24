@@ -233,7 +233,7 @@ func TestAttempts(t *testing.T) {
 			if err == nil {
 				r.Release()
 			}
-			_, transport := errors.AsType[*TransportError](err)
+			_, transport := errors.AsType[*wire.TransportError](err)
 			switch {
 			case c.err == "" && err == nil, c.err == "transport" && transport, c.err != "" && err != nil && strings.Contains(err.Error(), c.err):
 			default:
@@ -517,7 +517,7 @@ func TestAway(t *testing.T) {
 		e.Break()
 		synctest.Wait()
 		_, err := c.Get(t.Context(), depth)
-		if _, ok := errors.AsType[*TransportError](err); !ok || e.Conns() != 3 || l.count(`msg="cannot connect"`) != 1 {
+		if _, ok := errors.AsType[*wire.TransportError](err); !ok || e.Conns() != 3 || l.count(`msg="cannot connect"`) != 1 {
 			t.Errorf("%v, %d connections, log: %s", err, e.Conns(), l.b.String())
 		}
 	})
@@ -583,7 +583,7 @@ func TestChaos(t *testing.T) {
 							x.Release()
 						} else {
 							bad.Add(1)
-							_, transport := errors.AsType[*TransportError](err)
+							_, transport := errors.AsType[*wire.TransportError](err)
 							_, refused := errors.AsType[*wire.Error](err)
 							if !transport && !refused && err != pool.ErrExhausted && err != context.DeadlineExceeded {
 								t.Errorf("seed %d: %v", seed, err)

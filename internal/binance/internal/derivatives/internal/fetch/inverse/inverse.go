@@ -32,6 +32,7 @@ import (
 	"github.com/pequin/exmd/internal/binance/internal/derivatives/internal/limiter"
 	"github.com/pequin/exmd/internal/binance/internal/pool"
 	"github.com/pequin/exmd/internal/binance/internal/rest"
+	"github.com/pequin/exmd/internal/binance/internal/wire"
 	"github.com/pequin/exmd/internal/market"
 	"github.com/pequin/exmd/internal/stamp"
 )
@@ -76,7 +77,7 @@ func (c *Client) OpenInterests(ctx context.Context, pair, contract string, from 
 		return nil, err
 	}
 	if contract == "" {
-		return nil, fmt.Errorf("%w: no type of contracts", rest.ErrArgument)
+		return nil, fmt.Errorf("%w: no type of contracts", wire.ErrArgument)
 	}
 	q.Set("contractType", contract)
 	return c.Client.OpenInterests(ctx, q, from, limit)

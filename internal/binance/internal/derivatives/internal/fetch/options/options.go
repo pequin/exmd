@@ -19,7 +19,7 @@
 // Symbol tells how many coins that is. Options have a limit of their own, and it
 // is low: a weight of 400 a minute.
 //
-// The errors are those of Client.Read of package rest. rest.ErrArgument is one
+// The errors are those of Client.Read of package rest. wire.ErrArgument is one
 // that the exchange would refuse: it has not been asked.
 package options
 
@@ -177,7 +177,7 @@ var bookFields = wire.Need("bids", "asks", "T", "lastUpdateId")
 // apply is the one after Last of the Book, by its Prev.
 func (c *Client) Book(ctx context.Context, symbol string, levels int) (*market.Book, error) {
 	if !slices.Contains(depths, levels) {
-		return nil, fmt.Errorf("%w: %d levels, may be %v", rest.ErrArgument, levels, depths)
+		return nil, fmt.Errorf("%w: %d levels, may be %v", wire.ErrArgument, levels, depths)
 	}
 	q, err := rest.Named("symbol", symbol)
 	if err != nil {

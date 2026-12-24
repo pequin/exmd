@@ -28,7 +28,6 @@ import (
 	"time"
 
 	"github.com/pequin/exmd/internal/binance/internal/pool"
-	"github.com/pequin/exmd/internal/binance/internal/rest"
 	"github.com/pequin/exmd/internal/binance/internal/wire"
 	"github.com/pequin/exmd/internal/stamp"
 )
@@ -407,12 +406,12 @@ func TestErrors(t *testing.T) {
 		err  error
 		want []time.Duration // between the requests
 	}{
-		{"no reply", &rest.TransportError{Err: errors.New("reset")}, []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 32 * time.Second, time.Minute, time.Minute}},
+		{"no reply", &wire.TransportError{Err: errors.New("reset")}, []time.Duration{2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 32 * time.Second, time.Minute, time.Minute}},
 		{"the exchange does not work", &wire.Error{Status: 502}, []time.Duration{2 * time.Second, 4 * time.Second}},
 		{"too many", &wire.Error{Status: 429}, []time.Duration{2 * time.Second, 4 * time.Second}},
 		{"refused", fmt.Errorf("x: %w", &wire.Error{Status: 400, Code: -1121}), []time.Duration{5 * time.Minute, 5 * time.Minute}},
 		{"not to be read", &wire.FormatError{Err: errors.New("x")}, []time.Duration{5 * time.Minute}},
-		{"wrong argument", fmt.Errorf("%w: x", rest.ErrArgument), []time.Duration{5 * time.Minute}},
+		{"wrong argument", fmt.Errorf("%w: x", wire.ErrArgument), []time.Duration{5 * time.Minute}},
 		{"closed", pool.ErrClosed, []time.Duration{time.Second, time.Second}},
 		{"none", nil, []time.Duration{time.Second, time.Second}},
 	} {

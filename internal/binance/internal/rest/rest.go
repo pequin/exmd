@@ -20,7 +20,6 @@ package rest
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
 	"slices"
 	"strconv"
@@ -48,23 +47,8 @@ const (
 	timeout = 5 * time.Second
 )
 
-var (
-	// ErrClosed: the Client has been closed.
-	ErrClosed = errors.New("rest: closed")
-
-	// ErrArgument: the exchange would refuse such a request, so it has not been
-	// sent. A refusal has its weight, too.
-	ErrArgument = errors.New("rest: wrong argument")
-)
-
-// TransportError: there is no reply. The connection could not be opened, broke,
-// or was silent for too long, and so did the second one.
-type TransportError struct {
-	Err error // of rscl or net, the last one
-}
-
-func (e *TransportError) Error() string { return "rest: no reply: " + e.Err.Error() }
-func (e *TransportError) Unwrap() error { return e.Err }
+// ErrClosed: the Client has been closed.
+var ErrClosed = errors.New("rest: closed")
 
 // Config is what a Client is made of.
 type Config struct {
@@ -129,7 +113,7 @@ func (c *Client) Close() {
 //
 // Errors:
 //
-//   - *TransportError: no reply, twice;
+//   - *wire.TransportError: no reply, twice;
 //   - *wire.Error: the exchange has refused. Status 5xx and 403 mean that it
 //     does not work, and it was asked twice; others, that the request is wrong;
 //   - errors of pool.Set.Acquire;
@@ -152,7 +136,7 @@ func (c *Client) Get(ctx context.Context, req Request) (*rscl.Response, error) {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if !again(err) {
+		if !wire.Again(err) {
 			return nil, err
 		}
 		failed = err
@@ -195,16 +179,16 @@ func (c *Client) List[T any](ctx context.Context, req Request, read func(r *wire
 
 // Named is a query that begins with a symbol or a pair. It must be there.
 func Named(name, value string) (*rscl.Query, error) {
-	if value == "" {
-		return nil, fmt.Errorf("%w: no %s", ErrArgument, name)
+	if err := wire.Name(name, value); err != nil {
+		return nil, err
 	}
 	return new(rscl.Query).Set(name, value), nil
 }
 
 // Limit adds how many records to return, from 1 to most.
 func Limit(q *rscl.Query, limit, most int) error {
-	if limit < 1 || limit > most {
-		return fmt.Errorf("%w: limit %d, may be from 1 to %d", ErrArgument, limit, most)
+	if err := wire.Limit(limit, most); err != nil {
+		return err
 	}
 	q.Set("limit", strconv.Itoa(limit))
 	return nil
@@ -221,15 +205,6 @@ func (c *Client) place(req Request) chan struct{} {
 		c.places[name] = p
 	}
 	return p.taken
-}
-
-// again reports whether another connection may help.
-func again(err error) bool {
-	if e, ok := errors.AsType[*wire.Error](err); ok {
-		return e.Status >= 500 || e.Status == 403
-	}
-	_, ok := errors.AsType[*TransportError](err)
-	return ok
 }
 
 // attempt sends the request once. If the exchange cannot have received it, it
@@ -265,7 +240,7 @@ func (c *Client) attempt(ctx context.Context, req Request, fresh bool) (*rscl.Re
 			c.lost(req, err)
 		}
 		c.drop(conn)
-		return nil, &TransportError{err}
+		return nil, &wire.TransportError{Err: err}
 	}
 	reply, refused := wire.Response(r.Status, r.Header, r.Body)
 	ticket.Done(reply)
@@ -341,7 +316,7 @@ func (c *Client) take(ctx context.Context, fresh bool) (*rscl.Client, error) {
 			return nil, ctx.Err()
 		}
 		c.log.Warn(journal.NoConnect, journal.Err, err)
-		return nil, &TransportError{err}
+		return nil, &wire.TransportError{Err: err}
 	}
 	c.log.Info(journal.Connected, "took", time.Since(start))
 	return conn, nil

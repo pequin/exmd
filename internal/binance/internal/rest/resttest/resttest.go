@@ -37,7 +37,6 @@ import (
 	"github.com/pequin/rscl"
 
 	"github.com/pequin/exmd/internal/binance/internal/fake"
-	"github.com/pequin/exmd/internal/binance/internal/rest"
 	"github.com/pequin/exmd/internal/binance/internal/wire"
 	"github.com/pequin/exmd/internal/journal"
 )
@@ -218,7 +217,7 @@ func (x *Exchange) reply(name, text string) {
 func (x *Exchange) Wrong(t *testing.T, name string, do func() (any, error)) {
 	t.Helper()
 	x.Asked()
-	if v, err := do(); !errors.Is(err, rest.ErrArgument) {
+	if v, err := do(); !errors.Is(err, wire.ErrArgument) {
 		t.Errorf("%s: %+v, %v", name, v, err)
 	}
 	if asked := x.Asked(); len(asked) != 0 {

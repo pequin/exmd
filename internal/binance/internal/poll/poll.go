@@ -37,7 +37,6 @@ import (
 	"time"
 
 	"github.com/pequin/exmd/internal/binance/internal/pool"
-	"github.com/pequin/exmd/internal/binance/internal/rest"
 	"github.com/pequin/exmd/internal/binance/internal/wire"
 	"github.com/pequin/exmd/internal/journal"
 	"github.com/pequin/exmd/internal/stamp"
@@ -412,7 +411,7 @@ func Refused(err error) bool {
 	if _, ok := errors.AsType[*wire.FormatError](err); ok {
 		return true
 	}
-	return errors.Is(err, rest.ErrArgument)
+	return errors.Is(err, wire.ErrArgument)
 }
 
 // tell writes the summary.
