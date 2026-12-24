@@ -45,7 +45,7 @@ type Config struct {
 	Log     *slog.Logger  // nil: slog.Default
 	Options []wscl.Option // a proxy, TLS
 
-	url string // of a test
+	URL string // of a test
 }
 
 // Client makes the requests. It is safe for concurrent use.
@@ -54,11 +54,15 @@ type Client struct{ api *wsapi.Client }
 // Open makes a client. It connects with the first request, and lets go of the
 // connection after five minutes without any.
 func Open(cfg Config) *Client {
-	if cfg.url == "" {
-		cfg.url = address
+	if cfg.URL == "" {
+		cfg.URL = address
 	}
-	return &Client{wsapi.New(wsapi.Config{Host: limiter.LinearQuery, URL: cfg.url, Set: cfg.Set, Log: cfg.Log, Options: cfg.Options, Limits: true})}
+	return &Client{wsapi.New(wsapi.Config{Host: limiter.LinearQuery, URL: cfg.URL, Set: cfg.Set, Log: cfg.Log, Options: cfg.Options, Limits: true})}
 }
+
+// Connect makes a connection. The first one tells the limiter what the limits are:
+// until then Set.Spare waits, but not a request, which connects by itself.
+func (c *Client) Connect(ctx context.Context) error { return c.api.Connect(ctx) }
 
 // Close closes the connection. Requests on their way fail.
 func (c *Client) Close() { c.api.Close() }

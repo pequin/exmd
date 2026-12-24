@@ -286,7 +286,7 @@ func TestStreams(t *testing.T) {
 		}
 		c := conductor.New(log)
 		defer c.Close()
-		cfg := Config{Set: set, Member: c.Join("linear"), Log: log, Options: []wscl.Option{wscl.NetDialer(server.Dial)}, url: "ws://exchange", second: "ws://exchange/second"}
+		cfg := Config{Set: set, Member: c.Join("linear"), Log: log, Options: []wscl.Option{wscl.NetDialer(server.Dial)}, URL: "ws://exchange", Second: "ws://exchange/second"}
 
 		var mu sync.Mutex
 		got := map[string][]string{}
@@ -305,7 +305,7 @@ func TestStreams(t *testing.T) {
 				add(feed.Stream{Symbol: s})
 			}
 		}
-		a := Trades(cfg, func(e *market.Trade) { add("trade "+e.Symbol, e.ID, e.Kind) }, lost("trade"))
+		a := Trades(cfg, func(e *market.Trade) { add("trade "+e.Symbol, e.ID, e.Kind) }, func(g market.Gap) { add("trade "+g.Symbol, "gap", g.After, g.Next) })
 		symbol(a.Add, a.Close, "ADAUSDT", "MVLLUSDT", "STRKUSDT")
 		b := AggTrades(cfg, func(e *market.AggTrade) { add("agg", e.ID, e.Shown) }, lost("agg"))
 		symbol(b.Add, b.Close, "XAUUSDT")
@@ -341,13 +341,13 @@ func TestStreams(t *testing.T) {
 			return all
 		}
 		want := map[string][]string{
-			"trade ADAUSDT":  {"1970150907 regular"},
-			"trade MVLLUSDT": {"31814454 retail"},
-			"trade STRKUSDT": {"362167024 regular", "362167025 none", "362167026 adl"},
-			"agg":            {"128260377 0.7"},
-			"diff":           {"12529078333990", "12529078334000", "gap XAUUSDT 12529078334000 12529078334015", "12529078334020"},
-			"slow":           {"12529078338471"},
-			"retail":         {"12529078342301"},
+			"trade ADAUSDT":  {"gap -1 0", "1970150907 regular"},
+			"trade MVLLUSDT": {"gap -1 0", "31814454 retail"},
+			"trade STRKUSDT": {"gap -1 0", "362167024 regular", "362167025 none", "362167026 adl"},
+			"agg":            {"gap XAUUSDT -1 0", "128260377 0.7"},
+			"diff":           {"gap XAUUSDT -1 0", "12529078333990", "12529078334000", "gap XAUUSDT 12529078334000 12529078334015", "12529078334020"},
+			"slow":           {"gap XAUUSDT -1 0", "12529078338471"},
+			"retail":         {"gap XAUUSDT -1 0", "12529078342301"},
 			"quote":          {"12529078336278"},
 			"liquidation":    {"gap FRAXUSDT -1 0", "buy", "sell"},
 			"index":          {"2"},

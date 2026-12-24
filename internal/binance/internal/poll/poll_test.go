@@ -23,6 +23,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -296,6 +297,42 @@ func TestRemove(t *testing.T) {
 	})
 }
 
+// TestShare: a queue with heavy requests goes up to a share of its own, and what
+// is above that is left to another queue of the same pool.
+func TestShare(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		x := newExchange(t, nil)
+		x.open(t)
+		var mu sync.Mutex
+		count := map[string]int{}
+		fill := func(name string, share float64) *Queue {
+			q := Open(Config{Set: x.set, Call: light, Share: share})
+			for i := range 100 {
+				q.Add(fmt.Sprint(name, i), func() Plan { return Plan{At: time.Now(), Since: stamp.Time(i)} }, func(ctx context.Context) (func(), error) {
+					err := x.do(ctx, light, 1)
+					mu.Lock()
+					count[name]++
+					mu.Unlock()
+					return nil, err
+				})
+			}
+			return q
+		}
+		time.Sleep(time.Minute - time.Duration(time.Now().UnixNano()%int64(time.Minute)))
+		half := fill("half", 0.5)
+		defer half.Close()
+		time.Sleep(30 * time.Second)
+		usual := fill("usual", 0)
+		defer usual.Close()
+		time.Sleep(29 * time.Second)
+		mu.Lock()
+		defer mu.Unlock()
+		if h, u := count["half"], count["usual"]; h < 290 || h > 310 || u < 200 || u > 210 {
+			t.Errorf("%d and %d requests of 600, want half and up to 85%%", h, u)
+		}
+	})
+}
+
 // TestFull: the limit is used up to the share, all rows get their turn, and what
 // others ask for goes first.
 func TestFull(t *testing.T) {
@@ -374,17 +411,17 @@ func TestUrgent(t *testing.T) {
 		x := newExchange(t, nil)
 		q := Open(Config{Set: x.set, Call: light})
 		defer q.Close()
-		opened := time.Time{}
+		var opened atomic.Bool
 		once(q, "info", Plan{At: time.Now(), Urgent: true}, func(context.Context) (func(), error) {
 			x.open(t)
-			opened = time.Now()
+			opened.Store(true)
 			return nil, nil
 		})
 		for i := range 600 { // more than the share, for the rest of this minute and after it
 			q.Add(fmt.Sprint(i), func() Plan { return Plan{At: time.Now()} }, x.row("row", light, 1))
 		}
 		time.Sleep(20 * time.Second)
-		if opened.IsZero() {
+		if !opened.Load() {
 			t.Fatal("the pool is closed")
 		}
 		names, _ := x.asked()

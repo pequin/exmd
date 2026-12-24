@@ -133,7 +133,7 @@ func (c *Client) Symbols(ctx context.Context) ([]Symbol, error) {
 }
 
 var (
-	infoFields = wire.Need("rateLimits", "symbols")
+	infoFields = wire.Need("symbols").May("rateLimits")
 
 	symbolNames = []string{
 		"symbol", "pair", "contractType", "deliveryDate", "onboardDate", "baseAsset", "quoteAsset", "marginAsset", "pricePrecision", "quantityPrecision",
@@ -335,8 +335,8 @@ func (c *Client) AggTrades(ctx context.Context, symbol string, from int64, limit
 }
 
 var (
-	linearTicker  = wire.Need("symbol", "lastPrice", "openPrice", "highPrice", "lowPrice", "volume", "quoteVolume", "closeTime")
-	inverseTicker = wire.Need("symbol", "lastPrice", "openPrice", "highPrice", "lowPrice", "volume", "baseVolume", "closeTime")
+	linearTicker  = wire.Need("symbol", "lastPrice", "openPrice", "highPrice", "lowPrice", "volume", "quoteVolume", "closeTime", "lastId")
+	inverseTicker = wire.Need("symbol", "lastPrice", "openPrice", "highPrice", "lowPrice", "volume", "baseVolume", "closeTime", "lastId")
 )
 
 // Tickers is what has happened in the last 24 hours, of all contracts. Event is
@@ -365,6 +365,8 @@ func (c *Client) Tickers(ctx context.Context) ([]market.Ticker, error) {
 				t.QuoteVolume = r.Decimal()
 			case "closeTime":
 				t.Event = r.Milli()
+			case "lastId":
+				t.Trade = r.Int()
 			}
 		}
 		return t

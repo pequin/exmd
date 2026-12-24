@@ -31,7 +31,7 @@ func TestRequests(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		c := Open(Config{Set: set, Log: x.Log(), Options: x.Options(), url: wsapitest.URL})
+		c := Open(Config{Set: set, Log: x.Log(), Options: x.Options(), URL: wsapitest.URL})
 		defer c.Close()
 		ctx := t.Context()
 

@@ -32,7 +32,7 @@ func TestRequests(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		c := Open(Config{Set: set, Log: x.Log(), Options: x.Options(), url: resttest.URL})
+		c := Open(Config{Set: set, Log: x.Log(), Options: x.Options(), URL: resttest.URL})
 		defer c.Close()
 		num := func(s string) dnum.Decimal { return feedtest.Num(t, s) }
 		ctx := t.Context()
@@ -52,7 +52,7 @@ func TestRequests(t *testing.T) {
 				Name: "exchangeInfo", Do: func() (any, error) { return resttest.Do(c.Symbols(ctx)) },
 				URI: "/api/v3/exchangeInfo?symbolStatus=TRADING&showPermissionSets=false", Call: "data-api/exchangeInfo",
 				Want: []Symbol{symbol("ETH", "BTC", "0.00001", "0.001"), symbol("BTC", "USDT", "0.01", "0.00001")},
-				Ignored: "timezone serverTime exchangeFilters icebergAllowed ocoAllowed otoAllowed opoAllowed quoteOrderQtyMarketAllowed allowTrailingStop cancelReplaceAllowed amendAllowed " +
+				Ignored: "rateLimits timezone serverTime exchangeFilters icebergAllowed ocoAllowed otoAllowed opoAllowed quoteOrderQtyMarketAllowed allowTrailingStop cancelReplaceAllowed amendAllowed " +
 					"pegInstructionsAllowed marketQuoteNotionalLimitAllowed limitQuoteNotionalLimitAllowed isSpotTradingAllowed isMarginTradingAllowed permissions defaultSelfTradePreventionMode " +
 					"allowedSelfTradePreventionModes minPrice maxPrice minQty maxQty minNotional maxNotional applyMinToMarket applyMaxToMarket avgPriceMins maxNumOrders " +
 					"minTrailingAboveDelta maxTrailingAboveDelta minTrailingBelowDelta maxTrailingBelowDelta bidMultiplierUp bidMultiplierDown askMultiplierUp askMultiplierDown " +
@@ -77,10 +77,10 @@ func TestRequests(t *testing.T) {
 			{
 				Name: "ticker/24hr", Do: func() (any, error) { return resttest.Do(c.Tickers(ctx)) }, URI: "/api/v3/ticker/24hr?type=MINI&symbolStatus=TRADING", Call: "data-api/ticker/24hr/all",
 				Want: []market.Ticker{
-					{Symbol: "ETHBTC", Last: num("0.03228"), Open: num("0.03221"), High: num("0.0324"), Low: num("0.03197"), Volume: num("10435.339"), QuoteVolume: num("335.85485847"), Event: 1798061016963325_000},
-					{Symbol: "LTCBTC", Last: num("0.000897"), Open: num("0.000913"), High: num("0.000916"), Low: num("0.000876"), Volume: num("17424.14"), QuoteVolume: num("15.60961628"), Event: 1798061016624732_000},
+					{Symbol: "ETHBTC", Last: num("0.03228"), Open: num("0.03221"), High: num("0.0324"), Low: num("0.03197"), Volume: num("10435.339"), QuoteVolume: num("335.85485847"), Event: 1798061016963325_000, Trade: 537718604},
+					{Symbol: "LTCBTC", Last: num("0.000897"), Open: num("0.000913"), High: num("0.000916"), Low: num("0.000876"), Volume: num("17424.14"), QuoteVolume: num("15.60961628"), Event: 1798061016624732_000, Trade: 107495681},
 				},
-				Ignored: "openTime firstId lastId count",
+				Ignored: "openTime firstId count",
 			},
 		} {
 			x.Check(t, r)

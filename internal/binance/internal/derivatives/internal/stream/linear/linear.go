@@ -64,15 +64,15 @@ type Config struct {
 	Log     *slog.Logger      // nil: slog.Default
 	Options []wscl.Option     // a proxy, TLS
 
-	url, second string // of a test
+	URL, Second string // of a test
 }
 
 func open[E any](cfg Config, path string, kind feed.Kind[E], emit func(e *E), gap func(g market.Gap)) *feed.Feed[E] {
-	if cfg.url == "" {
-		cfg.url, cfg.second = address, second
+	if cfg.URL == "" {
+		cfg.URL, cfg.Second = address, second
 	}
 	return feed.Open(feed.Config{
-		Host: limiter.LinearStream, URL: cfg.url + path, Second: session.Address{Host: limiter.InverseStream, URL: cfg.second}, Set: cfg.Set, Member: cfg.Member, Log: cfg.Log, Options: cfg.Options,
+		Host: limiter.LinearStream, URL: cfg.URL + path, Second: session.Address{Host: limiter.InverseStream, URL: cfg.Second}, Set: cfg.Set, Member: cfg.Member, Log: cfg.Log, Options: cfg.Options,
 	}, kind, emit, gap)
 }
 
@@ -95,6 +95,9 @@ func noGap(market.Gap) {}
 // days back with AggTrades. REST and the archive of the exchange leave out the
 // numbers of kinds None, Insurance and ADL, so one that they do not have is not
 // lost, but which kind it was cannot be told any more.
+//
+// Whenever nobody has listened for a while, and at the beginning, there is a Gap
+// with Next 0: there may be trades after After.
 func Trades(cfg Config, emit func(t *market.Trade), gap func(g market.Gap)) *feed.Feed[market.Trade] {
 	return open(cfg, public, futures.Trades(journal.New(cfg.Log).With(journal.Host, limiter.LinearStream)), emit, gap)
 }
@@ -108,7 +111,8 @@ func AggTrades(cfg Config, emit func(t *market.AggTrade), gap func(g market.Gap)
 
 // Diffs is the changes of the order book as they come, every 30 ms or so. They
 // go on from a Book of REST; after a Gap a new one is needed. What has been
-// missed cannot be asked for again. Orders for retail users are not in it.
+// missed cannot be asked for again. The first Gap, with Next 0, comes at the
+// beginning: ask for the Book after it. Orders for retail users are not in it.
 func Diffs(cfg Config, emit func(d *market.Diff), gap func(g market.Gap)) *feed.Feed[market.Diff] {
 	return open(cfg, public, futures.Diffs("@depth@0ms"), emit, gap)
 }

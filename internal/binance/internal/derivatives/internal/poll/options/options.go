@@ -11,6 +11,7 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+
 // Package options asks REST again and again for what the streams of options do
 // not bring: which options there are, how those that have expired have ended, and
 // after a hole in the trades, which options have traded meanwhile.
@@ -61,11 +62,12 @@ type Config struct {
 type Handler struct {
 	Symbols   func([]Symbol)          // all of them, when something about them has changed
 	Exercises func([]market.Exercise) // each of them once; the first ones are those of the last days
-	Tickers   func([]market.Ticker)   // at the beginning, and after a hole in Trades
+	Tickers   func([]market.Ticker)   // at the beginning, after a hole in Trades, and every 10 minutes: the stream does not bring all trades
 }
 
 const (
 	symbolsEvery  = time.Minute
+	tickersEvery  = 10 * time.Minute
 	mostExercises = 2000
 
 	// together is how long to wait after a Gap for those of the other assets.
@@ -93,6 +95,7 @@ type Poll struct {
 
 	mu     sync.Mutex
 	broken time.Time // the last Gap that Tickers has not been asked for after
+	asked  time.Time // when Tickers was asked for last
 }
 
 // Open starts to ask.
@@ -117,6 +120,7 @@ func Open(cfg Config, h Handler) *Poll {
 			if !p.broken.After(asked) { // else once more
 				p.broken = time.Time{}
 			}
+			p.asked = asked
 			p.mu.Unlock()
 			return func() { h.Tickers(all) }, nil
 		})
@@ -167,7 +171,7 @@ func (p *Poll) planTickers() poll.Plan {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.broken.IsZero() {
-		return poll.Plan{}
+		return poll.Plan{At: p.asked.Add(tickersEvery), Urgent: true}
 	}
 	return poll.Plan{At: p.broken.Add(together), Urgent: true}
 }

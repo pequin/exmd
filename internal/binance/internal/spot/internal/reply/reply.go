@@ -45,7 +45,7 @@ type Exchange struct {
 }
 
 var (
-	infoFields   = wire.Need("rateLimits", "symbols")
+	infoFields   = wire.Need("symbols").May("rateLimits")
 	symbolFields = wire.Need("symbol", "status", "baseAsset", "baseAssetPrecision", "quoteAsset", "quotePrecision", "quoteAssetPrecision",
 		"baseCommissionPrecision", "quoteCommissionPrecision", "orderTypes", "filters")
 )
@@ -149,7 +149,7 @@ func Trade(symbol string, kind market.TradeKind) func(r *wire.Reader) market.Tra
 	}
 }
 
-var tickerFields = wire.Need("symbol", "openPrice", "highPrice", "lowPrice", "lastPrice", "volume", "quoteVolume", "closeTime")
+var tickerFields = wire.Need("symbol", "openPrice", "highPrice", "lowPrice", "lastPrice", "volume", "quoteVolume", "closeTime", "lastId")
 
 // Ticker reads one of a list of short tickers.
 func Ticker(r *wire.Reader) (t market.Ticker) {
@@ -171,6 +171,8 @@ func Ticker(r *wire.Reader) (t market.Ticker) {
 			t.QuoteVolume = r.Decimal()
 		case "closeTime":
 			t.Event = r.Micro()
+		case "lastId":
+			t.Trade = r.Int()
 		}
 	}
 	return t

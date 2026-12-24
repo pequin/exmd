@@ -1263,6 +1263,44 @@ func TestSilent(t *testing.T) {
 	})
 }
 
+// TestUnbroken: neither a new connection nor the loss of a copy breaks a stream;
+// the loss of both does.
+func TestUnbroken(t *testing.T) {
+	test(t, func(t *testing.T) {
+		x := newExchange(t)
+		r := newRig(t, x, numbered(), time.Second)
+		defer r.close()
+		is := func(when string, from, to time.Time, want bool) {
+			t.Helper()
+			if r.Unbroken("A", from, to) != want {
+				t.Errorf("%s: unbroken is not %v", when, want)
+			}
+		}
+		is("before Add", time.Now(), time.Now(), false)
+		r.Add(Stream{"A", 0})
+		time.Sleep(10 * time.Minute)
+		from := time.Now()
+		is("the time to come", from, from.Add(time.Minute), false)
+		for i := range 3 {
+			x.alive()[0].Break()
+			time.Sleep(10 * time.Minute)
+			is(fmt.Sprintf("%d copies lost", i+1), from, time.Now().Add(-5*time.Second), true)
+		}
+		time.Sleep(3 * 24 * time.Hour)
+		is("days", from, time.Now().Add(-5*time.Second), true)
+		if r.Unbroken("B", from, from) {
+			t.Error("a stream that is not there")
+		}
+		cut := time.Now()
+		for _, c := range x.alive() {
+			c.Mute()
+		}
+		time.Sleep(time.Minute)
+		is("both have gone", cut.Add(-time.Minute), time.Now().Add(-5*time.Second), false)
+		is("since then", cut.Add(50*time.Second), time.Now().Add(-5*time.Second), true)
+	})
+}
+
 // TestTight: the machine runs short of memory. The second copies of prices go,
 // those of trades stay, and later all is as before. It is not parallel to the
 // others: the limit of memory is that of the process.

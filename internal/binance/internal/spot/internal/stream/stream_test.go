@@ -159,7 +159,7 @@ func TestStreams(t *testing.T) {
 		}
 		c := conductor.New(log)
 		defer c.Close()
-		cfg := Config{Set: set, Member: c.Join("spot"), Log: log, Options: []wscl.Option{wscl.NetDialer(server.Dial)}, url: "ws://exchange/first", second: "ws://exchange/second"}
+		cfg := Config{Set: set, Member: c.Join("spot"), Log: log, Options: []wscl.Option{wscl.NetDialer(server.Dial)}, URL: "ws://exchange/first", Second: "ws://exchange/second"}
 		var got []string
 		add := func(what string, e any) {
 			mu.Lock()
@@ -192,9 +192,11 @@ func TestStreams(t *testing.T) {
 		}; !slices.Equal(got, want) {
 			t.Errorf("%q", got)
 		}
-		slices.SortFunc(gaps, func(a, b market.Gap) int { return cmp.Compare(a.After, b.After) })
+		slices.SortFunc(gaps, func(a, b market.Gap) int {
+			return cmp.Or(cmp.Compare(a.After, b.After), cmp.Compare(a.Symbol, b.Symbol))
+		})
 		if want := []market.Gap{
-			{Symbol: "BNBBTC", After: -1}, {Symbol: "BNBBTC", After: 582, Next: 587},
+			{Symbol: "BNBBTC", After: -1}, {Symbol: "BTCUSDT", After: -1}, {Symbol: "BTCUSDT", After: -1}, {Symbol: "BNBBTC", After: 582, Next: 587},
 			{Symbol: "BTCUSDT", After: 7069052347, Next: 7069052352}, {Symbol: "BTCUSDT", After: 105921599571, Next: 105921599576},
 		}; !slices.Equal(gaps, want) {
 			t.Errorf("gaps %v, want %v", gaps, want)

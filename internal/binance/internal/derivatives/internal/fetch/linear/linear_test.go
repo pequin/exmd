@@ -36,7 +36,7 @@ func run(t *testing.T, f func(t *testing.T, x *resttest.Exchange, c *Client, num
 		if err != nil {
 			t.Fatal(err)
 		}
-		c := Open(Config{Set: set, Log: x.Log(), Options: x.Options(), url: resttest.URL})
+		c := Open(Config{Set: set, Log: x.Log(), Options: x.Options(), URL: resttest.URL})
 		defer c.Close()
 		f(t, x, c, func(s string) dnum.Decimal { return feedtest.Num(t, s) })
 	})
@@ -71,7 +71,7 @@ func TestSymbols(t *testing.T) {
 					Onboard: ms(1790323200000), Delivery: ms(1806048000000), Orders: orders,
 				},
 			},
-			Ignored: "timezone serverTime futuresType exchangeFilters maintMarginPercent requiredMarginPercent triggerProtect liquidationFee marketTakeBound maxMoveOrderLimit " +
+			Ignored: "rateLimits timezone serverTime futuresType exchangeFilters maintMarginPercent requiredMarginPercent triggerProtect liquidationFee marketTakeBound maxMoveOrderLimit " +
 				"maxPrice minPrice minQty maxQty notional multiplierDown multiplierUp multiplierDecimal positionControlSide timeInForce permissionSets",
 		})
 		if _, err := c.Book(ctx, "BTCUSDT", 5); err != nil {
@@ -130,10 +130,10 @@ func TestRequests(t *testing.T) {
 			{
 				Name: "ticker/24hr", Do: func() (any, error) { return resttest.Do(c.Tickers(ctx)) }, URI: "/fapi/v1/ticker/24hr", Call: "fapi/ticker/24hr/all",
 				Want: []market.Ticker{
-					{Symbol: "CBRSUSDT", Last: num("130.7"), Open: num("128.02"), High: num("131.98"), Low: num("124.94"), Volume: num("286459.01"), QuoteVolume: num("36958041.7346"), Event: ms(1798060652537)},
-					{Symbol: "SOXXUSDT", Last: num("143.44"), Open: num("141.07"), High: num("143.84"), Low: num("138.2"), Volume: num("36581.83"), QuoteVolume: num("5139475.2641"), Event: ms(1798060622682)},
+					{Symbol: "CBRSUSDT", Last: num("130.7"), Open: num("128.02"), High: num("131.98"), Low: num("124.94"), Volume: num("286459.01"), QuoteVolume: num("36958041.7346"), Event: ms(1798060652537), Trade: 49444153},
+					{Symbol: "SOXXUSDT", Last: num("143.44"), Open: num("141.07"), High: num("143.84"), Low: num("138.2"), Volume: num("36581.83"), QuoteVolume: num("5139475.2641"), Event: ms(1798060622682), Trade: 1344068},
 				},
-				Ignored: "count firstId lastId lastQty openTime priceChange priceChangePercent weightedAvgPrice",
+				Ignored: "count firstId lastQty openTime priceChange priceChangePercent weightedAvgPrice",
 			},
 			{
 				Name: "openInterest", Do: func() (any, error) { return resttest.Do(c.OpenInterest(ctx, "BTCUSDT")) }, URI: "/fapi/v1/openInterest?symbol=BTCUSDT", Call: "fapi/openInterest",

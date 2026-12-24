@@ -129,6 +129,9 @@ func (s *socket[E]) Message(c *session.Conn, msg []byte) {
 		return
 	}
 	k.place.bytes.Add(int64(len(msg)))
+	if !k.heard.Load() {
+		k.heard.Store(true)
+	}
 	x := k.stream
 	if n, ok := s.f.kind.Key(data); ok && x.repeated(n) {
 		s.f.repeats.Add(1)

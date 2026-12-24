@@ -49,7 +49,7 @@ type Config struct {
 	Log     *slog.Logger  // nil: slog.Default
 	Options []rscl.Option // a proxy, TLS
 
-	url string // of a test
+	URL string // of a test
 }
 
 // Client makes the requests. It is safe for concurrent use. The first request
@@ -61,10 +61,10 @@ type Client struct {
 
 // Open makes a client. It connects with the first request.
 func Open(cfg Config) *Client {
-	if cfg.url == "" {
-		cfg.url = address
+	if cfg.URL == "" {
+		cfg.URL = address
 	}
-	return &Client{cfg.Set, rest.New(rest.Config{Host: limiter.Options, URL: cfg.url, Set: cfg.Set, Log: cfg.Log, Options: cfg.Options})}
+	return &Client{cfg.Set, rest.New(rest.Config{Host: limiter.Options, URL: cfg.URL, Set: cfg.Set, Log: cfg.Log, Options: cfg.Options})}
 }
 
 // Close closes the connections. Requests on their way fail.
@@ -114,7 +114,7 @@ func (c *Client) Symbols(ctx context.Context) ([]Symbol, error) {
 }
 
 var (
-	infoFields   = wire.Need("optionSymbols", "rateLimits")
+	infoFields   = wire.Need("optionSymbols").May("rateLimits")
 	symbolFields = wire.Need("expiryDate", "filters", "symbol", "side", "strikePrice", "underlying", "unit", "quoteAsset", "status", "contractType", "underlyingType")
 )
 

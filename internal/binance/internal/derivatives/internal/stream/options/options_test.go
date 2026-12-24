@@ -201,7 +201,7 @@ func TestStreams(t *testing.T) {
 		}
 		c := conductor.New(log)
 		defer c.Close()
-		cfg := Config{Set: set, Member: c.Join("options"), Log: log, Options: []wscl.Option{wscl.NetDialer(server.Dial)}, url: "ws://exchange/first", second: "ws://exchange/second"}
+		cfg := Config{Set: set, Member: c.Join("options"), Log: log, Options: []wscl.Option{wscl.NetDialer(server.Dial)}, URL: "ws://exchange/first", Second: "ws://exchange/second"}
 
 		var mu sync.Mutex
 		got := map[string][]string{}
@@ -239,7 +239,7 @@ func TestStreams(t *testing.T) {
 
 		want := map[string][]string{
 			"trade":        {"gap BTCUSDT -1 0", "BTC-270108-48000-P 114", "BTC-270108-48000-P 115", "BTC-261224-47500-C 750", "gap BTC-261224-47500-C 750 753", "BTC-261224-47500-C 753"},
-			"diff":         {"57930845123", "57930845127", "gap ETH-261224-1500-P 57930845127 57930845200", "57930845200"},
+			"diff":         {"gap ETH-261224-1500-P -1 0", "57930845123", "57930845127", "gap ETH-261224-1500-P 57930845127 57930845200", "57930845200"},
 			"quote":        {"XAU-261223-3570-P 57930845279", "BTC-261225-45000-P 57930844604", "BTC-261225-45000-P 57930844700"},
 			"symbol quote": {"57930845904", "57930845999"},
 			"mark":         {"XAU-261225-3600-C 1798054882102000000", "XAU-261223-3630-C 1798063199090000000", "XAU-261223-3630-C 1798063200090000000"},
@@ -282,7 +282,7 @@ func TestLog(t *testing.T) {
 		c := conductor.New(log)
 		defer c.Close()
 		var kinds []market.TradeKind
-		f := Trades(Config{Set: set, Member: c.Join("options"), Log: log, Options: []wscl.Option{wscl.NetDialer(server.Dial)}, url: "ws://exchange", second: "ws://exchange"},
+		f := Trades(Config{Set: set, Member: c.Join("options"), Log: log, Options: []wscl.Option{wscl.NetDialer(server.Dial)}, URL: "ws://exchange", Second: "ws://exchange"},
 			func(e *market.Trade) { kinds = append(kinds, e.Kind) }, func(market.Gap) {})
 		f.Add(feed.Stream{Symbol: "BTCUSDT"})
 		time.Sleep(time.Minute)

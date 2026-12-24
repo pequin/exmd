@@ -72,15 +72,15 @@ type Config struct {
 	Log     *slog.Logger      // nil: slog.Default
 	Options []wscl.Option     // a proxy, TLS
 
-	url, second string // of a test
+	URL, Second string // of a test
 }
 
 func open[E any](cfg Config, path string, kind feed.Kind[E], emit func(e *E), gap func(g market.Gap)) *feed.Feed[E] {
-	if cfg.url == "" {
-		cfg.url, cfg.second = address, second
+	if cfg.URL == "" {
+		cfg.URL, cfg.Second = address, second
 	}
 	return feed.Open(feed.Config{
-		Host: limiter.LinearStream, URL: cfg.url + path, Second: session.Address{Host: limiter.OptionsStream, URL: cfg.second + path},
+		Host: limiter.LinearStream, URL: cfg.URL + path, Second: session.Address{Host: limiter.OptionsStream, URL: cfg.Second + path},
 		Set: cfg.Set, Member: cfg.Member, Log: cfg.Log, Options: cfg.Options,
 	}, kind, emit, gap)
 }
@@ -165,7 +165,8 @@ var diffs = func() feed.Kind[market.Diff] {
 
 // Diffs is the changes of the order book of an option, "BTC-261225-50000-C", ten
 // times a second if there are any. They go on from a Book of REST; after a Gap a
-// new one is needed. What has been missed cannot be asked for again.
+// new one is needed. What has been missed cannot be asked for again. The first
+// Gap, with Next 0, comes at the beginning: ask for the Book after it.
 func Diffs(cfg Config, emit func(d *market.Diff), gap func(g market.Gap)) *feed.Feed[market.Diff] {
 	return open(cfg, public, diffs, emit, gap)
 }

@@ -42,7 +42,7 @@ type Config struct {
 	Log     *slog.Logger  // nil: slog.Default
 	Options []rscl.Option // a proxy, TLS
 
-	url string // of a test
+	URL string // of a test
 }
 
 // Client makes the requests. It is safe for concurrent use. The first request
@@ -54,12 +54,12 @@ type Client struct {
 
 // Open makes a client. It connects with the first request.
 func Open(cfg Config) *Client {
-	if cfg.url == "" {
-		cfg.url = address
+	if cfg.URL == "" {
+		cfg.URL = address
 	}
 	// The times of Spot come in microseconds if asked for, as in the streams.
 	options := slices.Concat([]rscl.Option{rscl.Header("X-MBX-TIME-UNIT", "MICROSECOND")}, cfg.Options)
-	return &Client{cfg.Set, rest.New(rest.Config{Host: limiter.REST, URL: cfg.url, Set: cfg.Set, Log: cfg.Log, Options: options})}
+	return &Client{cfg.Set, rest.New(rest.Config{Host: limiter.REST, URL: cfg.URL, Set: cfg.Set, Log: cfg.Log, Options: options})}
 }
 
 // Close closes the connections. Requests on their way fail.

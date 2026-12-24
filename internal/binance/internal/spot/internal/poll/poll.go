@@ -11,6 +11,7 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+
 // Package poll asks REST again and again which pairs there are on Spot. The
 // streams bring all the rest, but there is none that tells of a new pair.
 package poll

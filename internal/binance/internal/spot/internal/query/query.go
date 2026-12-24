@@ -51,7 +51,7 @@ type Config struct {
 	Log     *slog.Logger  // nil: slog.Default
 	Options []wscl.Option // a proxy, TLS
 
-	url string // of a test
+	URL string // of a test
 }
 
 // Client makes the requests. It is safe for concurrent use.
@@ -63,10 +63,10 @@ type Client struct {
 // Open makes a client. It connects with the first request, and lets go of the
 // connection after five minutes without any.
 func Open(cfg Config) *Client {
-	if cfg.url == "" {
-		cfg.url = address
+	if cfg.URL == "" {
+		cfg.URL = address
 	}
-	return &Client{cfg.Set, wsapi.New(wsapi.Config{Host: limiter.Query, URL: cfg.url, Set: cfg.Set, Log: cfg.Log, Options: cfg.Options})}
+	return &Client{cfg.Set, wsapi.New(wsapi.Config{Host: limiter.Query, URL: cfg.URL, Set: cfg.Set, Log: cfg.Log, Options: cfg.Options})}
 }
 
 // Close closes the connection. Requests on their way fail.

@@ -125,7 +125,7 @@ type Quote struct {
 type Diff struct {
 	Symbol      string
 	First, Last int64 // the changes that it covers
-	Prev        int64 // Last of the Diff before it, where the exchange tells it, and then First does not follow it; else 0
+	Prev        int64 // Last of the Diff before it, where the exchange tells it, and then First does not follow it; else 0; -1: there was none, the book was empty
 	Bids, Asks  []Level
 	Time        stamp.Time
 	Event       stamp.Time
@@ -149,6 +149,7 @@ type Ticker struct {
 	Open, High, Low     dnum.Decimal
 	Volume, QuoteVolume dnum.Decimal
 	Event               stamp.Time
+	Trade               int64 // the number of the last trade, -1 if there was none in that time; 0 if the exchange does not tell it, as in streams
 }
 
 // Tickers is the tickers of a whole market: of those symbols where something
@@ -371,4 +372,25 @@ type Contract struct {
 type Gap struct {
 	Symbol      string
 	After, Next int64
+}
+
+// Refill ends a Gap: these are all the trades between After and Next that the
+// exchange still has. A trade comes once, either in a Refill or by itself. If
+// there are very many, a Gap is ended in parts, by one Refill after another: the
+// next one goes on from Next-1.
+//
+// Agg is what the exchange has only as AggTrades, all of it older than Trades. No
+// trade is in both. But the first of Agg may begin at After or before it, and the
+// last may reach Next, as First and Last of them tell: then one order has made
+// trades on both sides of the edge, and how much of Size is new is not known.
+type Refill struct {
+	Symbol      string
+	After, Next int64
+	Trades      []Trade // the oldest first
+	Agg         []AggTrade
+	Lost        bool // some are so old that the exchange does not tell them any more
+
+	// Unsent: nothing was wrong with the connections, so the exchange itself has
+	// not sent these trades. False if in doubt.
+	Unsent bool
 }

@@ -37,7 +37,7 @@ func TestRequests(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		c := Open(Config{Set: set, Log: x.Log(), Options: x.Options(), url: wsapitest.URL + "/ws?timeUnit=MICROSECOND"})
+		c := Open(Config{Set: set, Log: x.Log(), Options: x.Options(), URL: wsapitest.URL + "/ws?timeUnit=MICROSECOND"})
 		defer c.Close()
 		num := func(s string) dnum.Decimal { return feedtest.Num(t, s) }
 		ctx := t.Context()
@@ -78,8 +78,8 @@ func TestRequests(t *testing.T) {
 			{
 				Do: func() (any, error) { return resttest.Do(c.Tickers(ctx)) }, Asks: `ticker.24hr {"symbolStatus":"TRADING","type":"MINI"}`, Call: "ws-api/ticker.24hr/all",
 				Want: []market.Ticker{
-					{Symbol: "ETHBTC", Last: num("0.03249"), Open: num("0.03223"), High: num("0.03255"), Low: num("0.03204"), Volume: num("6561.285"), QuoteVolume: num("211.51040283"), Event: stampOf(1798082135976925)},
-					{Symbol: "LTCBTC", Last: num("0.000893"), Open: num("0.000885"), High: num("0.000916"), Low: num("0.000876"), Volume: num("18219.77"), QuoteVolume: num("16.34940064"), Event: stampOf(1798082134954005)},
+					{Symbol: "ETHBTC", Last: num("0.03249"), Open: num("0.03223"), High: num("0.03255"), Low: num("0.03204"), Volume: num("6561.285"), QuoteVolume: num("211.51040283"), Event: stampOf(1798082135976925), Trade: 537724877},
+					{Symbol: "LTCBTC", Last: num("0.000893"), Open: num("0.000885"), High: num("0.000916"), Low: num("0.000876"), Volume: num("18219.77"), QuoteVolume: num("16.34940064"), Event: stampOf(1798082134954005), Trade: 107496080},
 				},
 			},
 			{
@@ -125,7 +125,7 @@ func TestLarge(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		c := Open(Config{Set: set, Log: x.Log(), Options: x.Options(), url: wsapitest.URL})
+		c := Open(Config{Set: set, Log: x.Log(), Options: x.Options(), URL: wsapitest.URL})
 		defer c.Close()
 		if _, err := c.Symbols(t.Context()); err != nil {
 			t.Error(err)

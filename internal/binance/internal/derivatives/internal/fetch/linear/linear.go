@@ -43,7 +43,7 @@ type Config struct {
 	Log     *slog.Logger  // nil: slog.Default
 	Options []rscl.Option // a proxy, TLS
 
-	url string // of a test
+	URL string // of a test
 }
 
 // Client makes the requests. It is safe for concurrent use. The first request
@@ -55,10 +55,10 @@ type Symbol = futures.Symbol
 
 // Open makes a client. It connects with the first request.
 func Open(cfg Config) *Client {
-	if cfg.url == "" {
-		cfg.url = address
+	if cfg.URL == "" {
+		cfg.URL = address
 	}
-	m := futures.Market{Host: limiter.Linear, URL: cfg.url, Path: "/fapi/v1/"}
+	m := futures.Market{Host: limiter.Linear, URL: cfg.URL, Path: "/fapi/v1/"}
 	return &Client{futures.Open(m, cfg.Set, cfg.Log, cfg.Options)}
 }
 

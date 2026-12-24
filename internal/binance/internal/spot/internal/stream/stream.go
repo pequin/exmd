@@ -47,15 +47,15 @@ type Config struct {
 	Log     *slog.Logger      // nil: slog.Default
 	Options []wscl.Option     // a proxy, TLS
 
-	url, second string // of a test
+	URL, Second string // of a test
 }
 
 func open[E any](cfg Config, kind feed.Kind[E], emit func(e *E), gap func(g market.Gap)) *feed.Feed[E] {
-	if cfg.url == "" {
-		cfg.url, cfg.second = address, second
+	if cfg.URL == "" {
+		cfg.URL, cfg.Second = address, second
 	}
 	return feed.Open(feed.Config{
-		Host: limiter.Stream, URL: cfg.url, Second: session.Address{Host: limiter.SecondStream, URL: cfg.second}, Set: cfg.Set, Member: cfg.Member, Log: cfg.Log, Options: cfg.Options,
+		Host: limiter.Stream, URL: cfg.URL, Second: session.Address{Host: limiter.SecondStream, URL: cfg.Second}, Set: cfg.Set, Member: cfg.Member, Log: cfg.Log, Options: cfg.Options,
 	}, kind, emit, gap)
 }
 
@@ -66,12 +66,16 @@ func noGap(market.Gap) {}
 func one(n int64) feed.Order { return feed.Order{First: n, Last: n} }
 
 var trades = feed.Kind[market.Trade]{
-	Suffix: "@trade", Read: readTrade, Key: feed.Number("t", 1), PerSocket: 100,
+	Suffix: "@trade", Read: readTrade, Key: feed.Number("t", 1), PerSocket: 100, Silent: true,
 	Order: func(t *market.Trade) feed.Order { return one(t.ID) },
 }
 
-// Trades is every trade of the order book. A Gap can be filled by REST, as far
-// as the last 1000 trades go.
+// Trades is every trade of the order book. A Gap can be filled by History of
+// package query.
+//
+// Many pairs have no trade for hours, and a hole shows only with the next one.
+// So whenever nobody has listened for a while, and at the beginning, there is a
+// Gap with Next 0: there may be trades after After.
 func Trades(cfg Config, emit func(t *market.Trade), gap func(g market.Gap)) *feed.Feed[market.Trade] {
 	return open(cfg, trades, emit, gap)
 }
@@ -122,12 +126,14 @@ func readBlockTrade(r *wire.Reader, symbol string, t *market.Trade) {
 }
 
 var diffs = feed.Kind[market.Diff]{
-	Suffix: "@depth@100ms", Read: readDiff, Key: feed.Number("u", 1), PerSocket: 100,
+	Suffix: "@depth@100ms", Read: readDiff, Key: feed.Number("u", 1), PerSocket: 100, Silent: true,
 	Order: func(d *market.Diff) feed.Order { return feed.Order{First: d.First, Last: d.Last} },
 }
 
 // Diffs is the changes of the order book, ten times a second. They go on from a
-// Book of REST; after a Gap a new one is needed.
+// Book of REST; after a Gap a new one is needed. Whenever nobody has listened for
+// a while, and at the beginning, there is a Gap with Next 0: ask for the Book
+// after it.
 func Diffs(cfg Config, emit func(d *market.Diff), gap func(g market.Gap)) *feed.Feed[market.Diff] {
 	return open(cfg, diffs, emit, gap)
 }

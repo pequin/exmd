@@ -35,7 +35,7 @@ func TestRequests(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		c := Open(Config{Set: set, Log: x.Log(), Options: x.Options(), url: resttest.URL})
+		c := Open(Config{Set: set, Log: x.Log(), Options: x.Options(), URL: resttest.URL})
 		defer c.Close()
 		num := func(s string) dnum.Decimal { return feedtest.Num(t, s) }
 		ctx := t.Context()
@@ -69,7 +69,7 @@ func TestRequests(t *testing.T) {
 						Onboard: ms(1790323200000), Delivery: ms(1806048000000), Orders: orders,
 					},
 				},
-				Ignored: "timezone serverTime exchangeFilters maintMarginPercent requiredMarginPercent triggerProtect liquidationFee marketTakeBound maxMoveOrderLimit equalQtyPrecision " +
+				Ignored: "rateLimits timezone serverTime exchangeFilters maintMarginPercent requiredMarginPercent triggerProtect liquidationFee marketTakeBound maxMoveOrderLimit equalQtyPrecision " +
 					"maxPrice minPrice minQty maxQty multiplierDown multiplierUp multiplierDecimal timeInForce permissionSets",
 			},
 			{
@@ -99,10 +99,10 @@ func TestRequests(t *testing.T) {
 			{
 				Name: "ticker/24hr", Do: func() (any, error) { return resttest.Do(c.Tickers(ctx)) }, URI: "/dapi/v1/ticker/24hr", Call: "dapi/ticker/24hr/all",
 				Want: []market.Ticker{
-					{Symbol: "BNBUSD_270326", Last: num("456.12"), Open: num("459.84"), High: num("473.12"), Low: num("447.85"), Volume: num("10005"), QuoteVolume: num("218.344"), Event: ms(1798060240313)},
-					{Symbol: "XRPUSD_270326", Last: num("0.775"), Open: num("0.7839"), High: num("0.8017"), Low: num("0.7583"), Volume: num("1989"), QuoteVolume: num("25649.0242"), Event: ms(1798060256046)},
+					{Symbol: "BNBUSD_270326", Last: num("456.12"), Open: num("459.84"), High: num("473.12"), Low: num("447.85"), Volume: num("10005"), QuoteVolume: num("218.344"), Event: ms(1798060240313), Trade: 141105},
+					{Symbol: "XRPUSD_270326", Last: num("0.775"), Open: num("0.7839"), High: num("0.8017"), Low: num("0.7583"), Volume: num("1989"), QuoteVolume: num("25649.0242"), Event: ms(1798060256046), Trade: 88634},
 				},
-				Ignored: "count firstId lastId lastQty openTime pair priceChange priceChangePercent weightedAvgPrice",
+				Ignored: "count firstId lastQty openTime pair priceChange priceChangePercent weightedAvgPrice",
 			},
 			{
 				Name: "openInterest", Do: func() (any, error) { return resttest.Do(c.OpenInterest(ctx, "BTCUSD_PERP")) }, URI: "/dapi/v1/openInterest?symbol=BTCUSD_PERP", Call: "dapi/openInterest",

@@ -467,6 +467,88 @@ func TestMerge(t *testing.T) {
 			t.Error("a hole, though a is older")
 		}
 	})
+	run("unbroken", testKind, func(t *testing.T, j *joint) {
+		begin := time.Now()
+		is := func(what string, from, to time.Time, want bool) {
+			t.Helper()
+			if got := j.x.unbroken(from, to, true); got != want {
+				t.Errorf("%s: unbroken %v", what, got)
+			}
+		}
+		at := func(s int) time.Time { return begin.Add(time.Duration(s) * time.Second) }
+		is("no copy", at(0), at(0), false)
+		a, ap := j.copy()
+		a.heard.Store(true)
+		ap.settle(at(1000))
+		is("not confirmed", at(0), at(1), false)
+		time.Sleep(10 * time.Second)
+		j.x.confirm(a) // 10
+		ap.settle(at(15))
+		is("before the first copy", at(9), at(12), false)
+		is("one copy", at(10), at(14), true)
+		is("not up to date yet", at(10), at(15), false)
+		time.Sleep(10 * time.Second)
+		b, bp := j.copy()
+		b.heard.Store(true)
+		j.x.confirm(b) // 20
+		bp.settle(at(30))
+		is("the first has gone silent before the second came", at(10), at(25), false)
+		is("the second alone", at(20), at(25), true)
+		ap.settle(at(21))
+		is("one hands over to the other", at(10), at(25), true)
+		time.Sleep(10 * time.Second)
+		c, cp := j.copy()
+		c.heard.Store(true)
+		j.x.confirm(c) // 30
+		bp.settle(at(31))
+		cp.settle(at(40))
+		is("and that to a third", at(10), at(39), true)
+		j.x.detach(a)
+		is("the first has gone", at(10), at(39), true)
+		j.x.detach(b)
+		is("the second too", at(10), at(39), true)
+		is("still not before", at(9), at(39), false)
+		time.Sleep(10 * time.Second)
+		d, dp := j.copy()
+		j.x.confirm(d) // 40
+		dp.settle(at(50))
+		j.x.detach(c) // it was up to date until 40, not when d came
+		is("nobody knows", at(35), at(45), false)
+		is("the last alone has brought nothing", at(40), at(45), false)
+		if !j.x.unbroken(at(40), at(45), false) {
+			t.Error("the exchange could have sent something over the last one")
+		}
+		d.heard.Store(true)
+		is("now it has", at(40), at(45), true)
+		j.x.detach(d)
+		is("no copy any more", at(40), at(45), false)
+	})
+	run("unbroken, but a copy was given up", testKind, func(t *testing.T, j *joint) {
+		begin := time.Now()
+		a, ap := j.copy()
+		b, bp := j.copy()
+		a.heard.Store(true)
+		b.heard.Store(true)
+		j.x.confirm(a)
+		j.x.confirm(b)
+		time.Sleep(10 * time.Second)
+		j.take(a, one(100))
+		j.take(b, one(100))
+		j.x.detach(a)
+		time.Sleep(time.Second)
+		a, ap = j.copy() // it has come back after a while, and b is late
+		a.heard.Store(true)
+		j.x.confirm(a)
+		j.take(a, one(105))
+		time.Sleep(patience + look)
+		j.see("nobody waits any longer", []int64{100, 105}, market.Gap{After: 100, Next: 105})
+		j.take(b, one(101)) // too late
+		ap.settle(time.Now().Add(time.Second))
+		bp.settle(time.Now().Add(time.Second))
+		if j.x.unbroken(begin.Add(10*time.Second), time.Now(), true) {
+			t.Error("b has brought what was missing, and we say that the exchange has not sent it")
+		}
+	})
 	run("removed", testKind, func(t *testing.T, j *joint) {
 		a, _ := j.copy()
 		b, _ := j.copy()

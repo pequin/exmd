@@ -35,7 +35,7 @@ func TestRequests(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		c := Open(Config{Set: set, Log: x.Log(), Options: x.Options(), url: resttest.URL})
+		c := Open(Config{Set: set, Log: x.Log(), Options: x.Options(), URL: resttest.URL})
 		defer c.Close()
 		num := func(s string) dnum.Decimal { return feedtest.Num(t, s) }
 		ctx := t.Context()
@@ -61,7 +61,7 @@ func TestRequests(t *testing.T) {
 						Strike: num("50000"), Unit: num("1"), Expiry: ms(1798617600000), PriceStep: num("5"), SizeStep: num("0.01"),
 					},
 				},
-				Ignored: "timezone serverTime optionContracts baseAsset settleAsset nakedSell optionAssets name minPrice maxPrice minQty maxQty " +
+				Ignored: "rateLimits timezone serverTime optionContracts baseAsset settleAsset nakedSell optionAssets name minPrice maxPrice minQty maxQty " +
 					"liquidationFeeRate initialMargin maintenanceMargin minInitialMargin minMaintenanceMargin priceScale quantityScale",
 				Data: "quoteAsset underlying", // the first ones are in optionContracts
 			},

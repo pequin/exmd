@@ -229,19 +229,66 @@ func TestTold(t *testing.T) {
 	}
 }
 
+// TestLimitNotTold: the last limit that is known stays, and that is an error in
+// the log.
+func TestLimitNotTold(t *testing.T) {
+	file := openSet(t, nil).pools["request"].windows
+	limits := func(s *Set) (all []Window) {
+		for _, w := range s.pools["request"].windows {
+			all = append(all, w.Window)
+		}
+		slices.SortFunc(all, func(a, b Window) int { return strings.Compare(string(b.Kind), string(a.Kind)) })
+		return all
+	}
+	var weight, raw Window
+	for _, w := range file {
+		if w.Kind == Weight {
+			weight = w.Window
+		} else {
+			raw = w.Window
+		}
+	}
+	low := Window{Kind: Weight, Every: time.Minute, Limit: weight.Limit / 2}
+	for _, c := range []struct {
+		name    string
+		windows []Window
+		want    []Window // after that
+		later   []Window // and if the host has told low before
+		records int
+	}{
+		{"nothing", nil, []Window{weight, raw}, []Window{low, raw5m}, 2},
+		{"no raw", []Window{weight1m}, []Window{weight1m, raw}, []Window{weight1m, raw5m}, 1},
+		{"no weight", []Window{raw5m}, []Window{weight, raw5m}, []Window{low, raw5m}, 1},
+		{"a limit of 0", []Window{{Kind: Weight, Every: time.Minute}, raw5m}, []Window{weight, raw5m}, []Window{low, raw5m}, 1},
+		{"no interval", []Window{{Kind: Weight, Limit: 5}, raw5m}, []Window{weight, raw5m}, []Window{low, raw5m}, 1},
+	} {
+		for _, before := range []bool{false, true} {
+			log := &collector{}
+			s := openSet(t, func(c *Config) { c.Log = slog.New(log) })
+			want := c.want
+			if before {
+				want = c.later
+				if err := s.SetLimits("rest", []Window{low, raw5m}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := s.SetLimits("rest", c.windows); err != nil {
+				t.Errorf("%s: %v", c.name, err)
+			}
+			if got := limits(s); !slices.Equal(got, want) || !s.pools["request"].open {
+				t.Errorf("%s, told before %v: %v, want %v", c.name, before, got, want)
+			}
+			if n := len(log.take(journal.BadLimit)); n != c.records {
+				t.Errorf("%s: %d records, want %d", c.name, n, c.records)
+			}
+		}
+	}
+}
+
 func TestSetLimitsErrors(t *testing.T) {
 	s := openSet(t, nil)
-	for name, err := range map[string]error{
-		"no host":      s.SetLimits("nope", []Window{weight1m, raw5m}),
-		"no windows":   s.SetLimits("rest", nil),
-		"no raw":       s.SetLimits("rest", []Window{weight1m}),
-		"no weight":    s.SetLimits("rest", []Window{raw5m}),
-		"no limit":     s.SetLimits("rest", []Window{{Kind: Weight, Every: time.Minute}, raw5m}),
-		"no intervals": s.SetLimits("rest", []Window{{Kind: Weight, Limit: 5}, raw5m}),
-	} {
-		if err == nil {
-			t.Errorf("%s: no error", name)
-		}
+	if s.SetLimits("nope", []Window{weight1m, raw5m}) == nil {
+		t.Error("no host, and no error")
 	}
 	if _, err := s.Acquire(t.Context(), depth(100)); err != ErrClosed {
 		t.Errorf("after errors only: %v", err)

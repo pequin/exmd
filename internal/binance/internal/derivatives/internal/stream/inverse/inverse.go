@@ -61,25 +61,26 @@ type Config struct {
 	Log     *slog.Logger      // nil: slog.Default
 	Options []wscl.Option     // a proxy, TLS
 
-	url, second string // of a test
+	URL, Second string // of a test
 }
 
 // open opens the streams of one type. path is where they are at the second
 // address.
 func open[E any](cfg Config, path string, kind feed.Kind[E], emit func(e *E), gap func(g market.Gap)) *feed.Feed[E] {
-	if cfg.url == "" {
-		cfg.url, cfg.second = address, second
+	if cfg.URL == "" {
+		cfg.URL, cfg.Second = address, second
 	}
 	return feed.Open(feed.Config{
-		Host: limiter.InverseStream, URL: cfg.url, Second: session.Address{Host: limiter.LinearStream, URL: cfg.second + path},
+		Host: limiter.InverseStream, URL: cfg.URL, Second: session.Address{Host: limiter.LinearStream, URL: cfg.Second + path},
 		Set: cfg.Set, Member: cfg.Member, Log: cfg.Log, Options: cfg.Options,
 	}, kind, emit, gap)
 }
 
 func noGap(market.Gap) {}
 
-// Trades is every trade. Many contracts have none for minutes, and a Gap shows
-// only with the next one.
+// Trades is every trade. Many contracts have none for minutes, and a hole shows
+// only with the next one. So whenever nobody has listened for a while, and at the
+// beginning, there is a Gap with Next 0: there may be trades after After.
 //
 // It can be filled by REST: the last 1000 trades go back twelve minutes for the
 // busiest contracts and days for quiet ones, and AggTrades two days.
@@ -96,7 +97,8 @@ func AggTrades(cfg Config, emit func(t *market.AggTrade), gap func(g market.Gap)
 
 // Diffs is the changes of the order book as they come, every 30 ms or so. They
 // go on from a Book of REST; after a Gap a new one is needed. What has been
-// missed cannot be asked for again.
+// missed cannot be asked for again. The first Gap, with Next 0, comes at the
+// beginning: ask for the Book after it.
 func Diffs(cfg Config, emit func(d *market.Diff), gap func(g market.Gap)) *feed.Feed[market.Diff] {
 	return open(cfg, public, futures.Diffs("@depth@0ms"), emit, gap)
 }

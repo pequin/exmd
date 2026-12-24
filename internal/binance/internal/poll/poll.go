@@ -11,6 +11,7 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+
 // Package poll decides which request to make next, for data that has to be asked
 // for again and again.
 //
@@ -32,6 +33,7 @@ import (
 	"container/heap"
 	"context"
 	"errors"
+	"log"
 	"log/slog"
 	"sync"
 	"time"
@@ -43,8 +45,9 @@ import (
 )
 
 const (
-	// share is the part of a limit that the rows use. The rest is for the
-	// others, and for what has to be asked twice.
+	// share is the part of a limit that the rows use unless the owner tells
+	// another one. The rest is for the others, and for what has to be asked
+	// twice.
 	share = 0.85
 
 	// After no reply a row waits this long, twice as long every time.
@@ -63,9 +66,15 @@ const (
 // Config is what a Queue is made of.
 type Config struct {
 	Set  *pool.Set
-	Call pool.Call    // one that draws from the pool, whatever the rows ask for
-	Even bool         // spread the requests over the whole of the window
-	Log  *slog.Logger // nil: slog.Default
+	Call pool.Call // one that draws from the pool, whatever the rows ask for
+	Even bool      // spread the requests over the whole of the window
+
+	// Share is the part of the limit up to which the rows go; 0: 0.85. What
+	// others have used counts, too. Two queues of one pool take turns whatever
+	// their requests cost, so the one with the heavier ones needs a lower share.
+	Share float64
+
+	Log *slog.Logger // nil: slog.Default
 }
 
 // Plan is when to ask for a row.
@@ -136,6 +145,12 @@ const (
 
 // Open starts a queue without rows.
 func Open(cfg Config) *Queue {
+	if cfg.Share == 0 {
+		cfg.Share = share
+	}
+	if !(cfg.Share > 0 && cfg.Share <= 1) {
+		log.Fatalf("poll: a share of %v", cfg.Share)
+	}
 	name, parallel := cfg.Set.Parallel(cfg.Call)
 	q := &Queue{
 		cfg: cfg, name: name, log: journal.New(cfg.Log).With(journal.Pool, name),
@@ -339,7 +354,10 @@ func (q *Queue) serve() {
 		}
 		// Only when a request may go, choose which: until then others may have
 		// become more urgent.
-		if q.cfg.Set.Spare(q.ctx, q.cfg.Call, share, q.cfg.Even) != nil {
+		if err := q.cfg.Set.Spare(q.ctx, q.cfg.Call, q.cfg.Share, q.cfg.Even); err != nil {
+			if q.ctx.Err() == nil {
+				log.Fatalf("poll: %v", err) // there is no such Call
+			}
 			return
 		}
 		q.mu.Lock()

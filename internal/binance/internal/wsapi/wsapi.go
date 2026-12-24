@@ -211,6 +211,16 @@ func (c *Client) get(ctx context.Context, req Request) (*place, error) {
 	return nil, failed
 }
 
+// Connect makes a connection if there is none. If Config.Limits, the pool is open
+// after the first one; whoever waits for that before he makes a request, waits
+// for ever without this.
+func (c *Client) Connect(ctx context.Context) error {
+	c.begin()
+	defer c.end()
+	_, err := c.line(ctx)
+	return err
+}
+
 // begin and end tell when the connection is not needed any more.
 func (c *Client) begin() {
 	c.mu.Lock()
@@ -358,8 +368,7 @@ func (c *Client) take(p *place, ticket *pool.Ticket, req Request) error {
 	// brought up to date, and what a request has brought is good without them.
 	if c.cfg.Limits {
 		if err := c.cfg.Set.SetLimits(c.cfg.Host, p.reply.Limits); err != nil {
-			c.log.Error(journal.BadFormat, journal.Call, c.call(req).String(), journal.Err, err)
-			if clock {
+			if clock { // it is in the log
 				return err
 			}
 		}

@@ -494,16 +494,17 @@ func TestNoLimits(t *testing.T) {
 	})
 }
 
-// TestOtherLimits: the replies do not tell the limit that we need. Without it
-// nothing can be asked for.
+// TestOtherLimits: the replies do not tell the limit that we need. That of the
+// file holds.
 func TestOtherLimits(t *testing.T) {
 	run(t, func(_ *exchange, cfg *Config) { cfg.Limits = true }, func(t *testing.T, x *exchange) {
 		x.on(func(q query) bool {
-			q.conn.Send(fmt.Sprintf(`{"id":%d,"status":200,"result":{"serverTime":%d}}`, q.ID, time.Now().UnixMilli()))
+			q.conn.Send(fmt.Sprintf(`{"id":%d,"status":200,"result":{"serverTime":%d,"v":%d}}`, q.ID, time.Now().UnixMilli(), q.Params["v"]))
 			return true
 		})
-		if _, err := x.echo(t.Context(), 1); err == nil || !strings.Contains(err.Error(), "does not tell the limit") || len(x.echoes()) != 0 || len(x.Conns()) != 2 {
-			t.Errorf("%v, %d requests, %d connections", err, len(x.echoes()), len(x.Conns()))
+		x.must(1)
+		if n := x.logged("limit not told"); n != 1 || len(x.Conns()) != 1 {
+			t.Errorf("%d records, %d connections", n, len(x.Conns()))
 		}
 	})
 }
@@ -520,7 +521,7 @@ func TestLaterLimits(t *testing.T) {
 			})
 			x.must(i)
 		}
-		if n := x.logged("does not tell the limit"); n != 1 {
+		if n := x.logged("limit not told"); n != 1 {
 			t.Errorf("%d records", n)
 		}
 		// A lower limit holds at once.

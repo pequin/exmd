@@ -140,8 +140,8 @@ type Case struct {
 	Call string // for the limiter: "fapi/depth/5"
 	Want any
 
-	// Fields of the reply that are not read. All others are, and without any of
-	// them there must be an error.
+	// Fields of the reply that are not read, or may be missing. All others are, and
+	// without any of them there must be an error.
 	Ignored string
 
 	// Fields whose names are data.

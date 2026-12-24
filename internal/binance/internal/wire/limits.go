@@ -15,7 +15,6 @@
 package wire
 
 import (
-	"errors"
 	"math"
 	"net/http"
 	"strconv"
@@ -27,11 +26,10 @@ import (
 
 var limitFields = Need("rateLimitType", "interval", "intervalNum", "limit").May("count")
 
-var errInterval = errors.New("unknown interval")
-
 // RateLimits reads the array rateLimits of exchangeInfo and of a WS-API reply:
 // the limits, and how much of them is used if the array tells. The limits on
-// orders are left out.
+// orders are left out. One of an interval that we do not know has an Every of 0:
+// it is not a reason to refuse all the rest.
 func (r *Reader) RateLimits() (windows []pool.Window, used []pool.Usage) {
 	for range r.Array() {
 		var w pool.Window
@@ -42,12 +40,10 @@ func (r *Reader) RateLimits() (windows []pool.Window, used []pool.Usage) {
 			case "rateLimitType":
 				w.Kind = kindOf(r.Text())
 			case "interval":
-				if unit = unitOf(r.Text()); unit == 0 {
-					r.fail(errInterval)
-				}
+				unit = unitOf(r.Text())
 			case "intervalNum":
-				if num = r.Int(); num <= 0 || num > 1000 {
-					r.fail(errInterval)
+				if num = r.Int(); num < 0 || num > 1000 {
+					num = 0
 				}
 			case "limit":
 				w.Limit = int(r.Int())
@@ -63,7 +59,7 @@ func (r *Reader) RateLimits() (windows []pool.Window, used []pool.Usage) {
 		}
 		w.Every = time.Duration(num) * unit
 		windows = append(windows, w)
-		if w.Kind == pool.Weight && count >= 0 {
+		if w.Kind == pool.Weight && w.Every > 0 && count >= 0 {
 			used = append(used, pool.Usage{Every: w.Every, Count: int(count)})
 		}
 	}

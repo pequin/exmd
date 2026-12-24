@@ -1194,8 +1194,9 @@ func TestParallel(t *testing.T) {
 			// Two that are let in at the same moment may write themselves down
 			// in any order.
 			sorted := true
-			for i := range order[1:] {
-				sorted = sorted && order[i+1] > order[i]-parallel
+			for i, n := range slices.Sorted(slices.Values(order)) {
+				at := slices.Index(order, n)
+				sorted = sorted && at < i+parallel && at > i-parallel
 			}
 			if violations, _, _ := m.result(); violations > 0 || most > parallel || most < 2 || !sorted {
 				t.Errorf("seed %d: %d violations, %d at a time, order %v", seed, violations, most, order)

@@ -482,6 +482,54 @@ func TestTight(t *testing.T) {
 	})
 }
 
+// TestTightRestore: when only the processor runs short, second copies are opened
+// one after another, since a stream with one copy is at risk. When memory does,
+// they are not.
+func TestTightRestore(t *testing.T) {
+	for _, memory := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			var mu sync.Mutex
+			s := shortage{processor: true, memory: memory}
+			c := begin(slog.New(slog.DiscardHandler), func() shortage { mu.Lock(); defer mu.Unlock(); return s })
+			defer c.Close()
+			m := c.Join("binance")
+			x := open(m, 6)
+			x.report(1000, 0)
+			time.Sleep(3 * time.Second)
+			if c.State() != Tight {
+				t.Fatal("not tight")
+			}
+			var at []time.Time
+			for range 3 {
+				m.Ask(Restore, func(done func()) {
+					mu.Lock()
+					defer mu.Unlock()
+					at = append(at, time.Now())
+					time.AfterFunc(2*time.Second, done)
+				})
+			}
+			m.Ask(Settle, func(func()) { t.Error("a stream is moved for order") })
+			time.Sleep(20 * time.Second)
+			if memory {
+				mu.Lock()
+				if len(at) == 0 {
+					s.memory = false // the processor is short still
+				}
+				mu.Unlock()
+				time.Sleep(quietFor + 20*time.Second)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			switch {
+			case s.memory:
+				t.Errorf("%d copies opened without memory for them", len(at))
+			case len(at) != 3 || at[1].Sub(at[0]) < 2*time.Second || at[2].Sub(at[1]) < 2*time.Second:
+				t.Errorf("copies opened at %v", at)
+			}
+		})
+	}
+}
+
 func TestMachine(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		probe := machine()

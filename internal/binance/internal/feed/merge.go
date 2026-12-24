@@ -101,8 +101,11 @@ type link[E any] struct {
 	place  *place[E]
 	pace   carrier
 
+	heard atomic.Bool // it has brought something
+
 	live  bool      // the exchange has confirmed the subscription; under copies
 	since time.Time // when it has; under copies
+	whole time.Time // since when this copy, and those before it, have brought everything; under copies
 }
 
 // held is an event that waits.
@@ -242,6 +245,7 @@ func (s *stream[E]) release(n *lane[E]) {
 					s.wake()
 					return
 				}
+				s.doubt(n, &h)
 				s.f.gaps.Add(1)
 				s.f.log.Warn(journal.Gap, journal.Stream, s.name, "symbol", n.symbol, "after", last, "next", h.order.First, "waited", time.Since(h.at))
 				s.f.gap(market.Gap{Symbol: n.symbol, After: last, Next: h.order.First})
@@ -270,6 +274,20 @@ func (s *stream[E]) hope(n *lane[E], h *held) bool {
 	return slices.ContainsFunc(s.copies.links, func(l *link[E]) bool {
 		return n.tops[l] < h.order.First && !l.pace.Settled(h.at)
 	})
+}
+
+// doubt notes that a copy has been given up while it was behind: what is missing
+// may still come over it, too late. Then no copy proves anything of the past any
+// more, see unbroken: that another one does not have it does not mean that the
+// exchange has not sent it.
+func (s *stream[E]) doubt(n *lane[E], h *held) {
+	s.copies.Lock()
+	defer s.copies.Unlock()
+	if slices.ContainsFunc(s.copies.links, func(l *link[E]) bool { return n.tops[l] < h.order.First && !l.pace.Settled(h.at) }) {
+		for _, l := range s.copies.links {
+			l.whole = time.Now()
+		}
+	}
 }
 
 // wake has release called again soon. s.mu is held.
@@ -306,6 +324,7 @@ func (s *stream[E]) confirm(l *link[E]) {
 		return
 	}
 	l.live, l.since = true, time.Now()
+	l.whole = l.since
 	blind, begun := s.copies.blind, s.copies.begun
 	s.copies.blind, s.copies.begun = false, true
 	s.copies.Unlock()
@@ -351,9 +370,42 @@ func (s *stream[E]) detach(l *link[E]) (hole bool) {
 		if x.live {
 			s.copies.blind = false
 			covered = covered || !x.since.After(l.since) || l.pace.Settled(x.since)
+			if l.whole.Before(x.whole) && l.pace.Settled(x.whole) {
+				x.whole = l.whole
+			}
 		}
 	}
 	return !s.copies.blind && !covered
+}
+
+// unbroken reports whether the copies together have brought everything that the
+// exchange has sent between two moments. It is not sure of what it cannot prove:
+// a copy counts from when it was confirmed to when it was last heard to be up to
+// date. heard: only if it has brought anything at all, since the exchange may have
+// confirmed a subscription and forgotten it.
+func (s *stream[E]) unbroken(from, to time.Time, heard bool) bool {
+	s.copies.Lock()
+	defer s.copies.Unlock()
+	for known := from; ; {
+		next := known
+		for _, l := range s.copies.links {
+			if !l.live || heard && !l.heard.Load() || l.whole.After(known) {
+				continue
+			}
+			if l.pace.Settled(to) {
+				return true
+			}
+			for _, x := range s.copies.links { // it may hand over to one that has begun later
+				if x.live && (!heard || x.heard.Load()) && x.whole.After(next) && l.pace.Settled(x.whole) {
+					next = x.whole
+				}
+			}
+		}
+		if !next.After(known) {
+			return false
+		}
+		known = next
+	}
 }
 
 // alive reports whether a copy works at a place, or anywhere if p is nil.

@@ -12,8 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-// Package journal is how the module writes its log, so that every error and
-// every ban can be found there afterwards and traced to its cause.
+// Package journal is how the module tells of errors and bans, so that every one
+// can be found afterwards and traced to its cause. It writes no files: the events
+// go to a function of the user, see Sink.
 //
 // The rules:
 //
@@ -35,6 +36,7 @@ import (
 	"fmt"
 	"log"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -45,6 +47,7 @@ import (
 const (
 	Banned     = "banned"            // ERROR: status 418
 	BadFormat  = "unexpected format" // ERROR: the exchange has sent what we cannot read
+	BadLimit   = "limit not told"    // ERROR: the exchange does not tell a limit, or tells nonsense; the last one that we know stays in force
 	FileFailed = "file failed"       // ERROR: a file could not be read or written
 	TooMany    = "too many requests" // WARN: status 429
 	Refused    = "refused"           // WARN: any other error of the exchange
@@ -69,6 +72,11 @@ const (
 	Split      = "socket split"      // WARN: a connection has shown that it can carry only so many streams
 	Polled     = "polled"            // INFO: what a queue of requests has done in an hour
 	Missing    = "data missing"      // WARN: the exchange has not told in time what it should have
+	Refilled   = "gap refilled"      // INFO: the trades of a gap have been asked for
+	Outdated   = "old snapshot"      // WARN: an order book of the exchange does not go together with the changes
+	Withheld   = "stream withheld"   // ERROR: the exchange has new data and does not send it; another stream takes its place
+	Returned   = "stream is back"    // INFO: and that one is not needed any more
+	Overflow   = "events left out"   // WARN: whoever takes the events is too slow
 	Request    = "request"           // DEBUG: every request
 )
 
@@ -209,6 +217,10 @@ func (s *repeats) again(key string, next slog.Handler, r slog.Record) bool {
 func (s *repeats) flush(key string) {
 	s.mu.Lock()
 	e := s.seen[key]
+	if e == nil { // it was the end
+		s.mu.Unlock()
+		return
+	}
 	left, last, next := e.left, e.last, e.next
 	if left == 0 {
 		delete(s.seen, key)
@@ -219,6 +231,23 @@ func (s *repeats) flush(key string) {
 	time.AfterFunc(interval, func() { s.flush(key) })
 	s.mu.Unlock()
 
+	write(next, last, left)
+}
+
+// end writes at once what would have to wait.
+func (s *repeats) end() {
+	s.mu.Lock()
+	seen := s.seen
+	s.seen = map[string]*repeat{}
+	s.mu.Unlock()
+	for _, key := range slices.Sorted(maps.Keys(seen)) {
+		if e := seen[key]; e.left > 0 {
+			write(e.next, e.last, e.left)
+		}
+	}
+}
+
+func write(next slog.Handler, last slog.Record, left int) {
 	last.AddAttrs(slog.Int(Repeated, left))
 	// The logger has nobody to tell of an error, and neither do we.
 	_ = next.Handle(context.Background(), last)

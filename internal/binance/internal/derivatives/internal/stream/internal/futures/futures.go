@@ -42,10 +42,11 @@ func Taker(buyerMaker bool) market.Side {
 	return market.Buy
 }
 
-// Trades is @trade. An unknown kind of a trade goes to the log.
+// Trades is @trade. An unknown kind of a trade goes to the log. A hole would show
+// only with the next trade, and that may take hours: hence Silent.
 func Trades(log *slog.Logger) feed.Kind[market.Trade] {
 	return feed.Kind[market.Trade]{
-		Suffix: "@trade", Key: feed.Number("t", 1), PerSocket: 100,
+		Suffix: "@trade", Key: feed.Number("t", 1), PerSocket: 100, Silent: true,
 		Read:  func(r *wire.Reader, symbol string, t *market.Trade) { readTrade(r, symbol, t, log) },
 		Order: func(t *market.Trade) feed.Order { return One(t.ID) },
 	}
@@ -99,7 +100,7 @@ func AggTrades(retail bool) feed.Kind[market.AggTrade] {
 		fields = wire.Need("E", "a", "p", "q", "nq", "f", "l", "T", "m")
 	}
 	return feed.Kind[market.AggTrade]{
-		Suffix: "@aggTrade", Key: feed.Number("a", 1), PerSocket: 100,
+		Suffix: "@aggTrade", Key: feed.Number("a", 1), PerSocket: 100, Silent: true,
 		Read:  func(r *wire.Reader, symbol string, t *market.AggTrade) { readAggTrade(r, symbol, t, fields, retail) },
 		Order: func(t *market.AggTrade) feed.Order { return One(t.ID) },
 	}
@@ -136,9 +137,13 @@ func readAggTrade(r *wire.Reader, symbol string, t *market.AggTrade, fields *wir
 
 // Diffs is @depth or @rpiDepth: the numbers have holes, and pu, the last number
 // of the event before, tells whether something is missing.
+//
+// There may be no change for hours. So whenever nobody has listened for a while,
+// and at the beginning, there is a Gap with Next 0. A Book asked for after that
+// goes together with the changes; one asked for before may not.
 func Diffs(suffix string) feed.Kind[market.Diff] {
 	return feed.Kind[market.Diff]{
-		Suffix: suffix, Read: readDiff, Key: feed.Number("u", 1), PerSocket: 100,
+		Suffix: suffix, Read: readDiff, Key: feed.Number("u", 1), PerSocket: 100, Silent: true,
 		Order: func(d *market.Diff) feed.Order { return feed.Order{First: d.First, Last: d.Last, Prev: d.Prev} },
 	}
 }

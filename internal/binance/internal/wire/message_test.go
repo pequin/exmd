@@ -327,7 +327,7 @@ func TestReplies(t *testing.T) {
 	// A ban is a ban even if the rest cannot be read.
 	for _, broken := range []string{
 		strings.Replace(banned, `1659146400000}`, `1659146400000000000}`, 1),
-		strings.Replace(banned, `"MINUTE"`, `"FORTNIGHT"`, 1),
+		strings.Replace(banned, `"interval"`, `"period"`, 1),
 		banned[:120], // the id is not a number either
 	} {
 		broken = strings.Replace(broken, `"x"`, `7`, 1)
@@ -361,8 +361,13 @@ func TestRateLimits(t *testing.T) {
 	if err := r.End(); err != nil || !slices.Equal(windows, want) || used != nil {
 		t.Errorf("%v, %v, %v", windows, used, err)
 	}
+	for _, change := range [][2]string{{`"MINUTE"`, `"WEEK"`}, {`"intervalNum":1`, `"intervalNum":0`}, {`"intervalNum":1`, `"intervalNum":99999999`}} {
+		r.Reset([]byte(strings.Replace(spot, change[0], change[1], 1)))
+		if windows, _ := r.RateLimits(); r.End() != nil || len(windows) != 3 || windows[0].Every != 0 || windows[1] != want[1] {
+			t.Errorf("an interval that we do not know, %v: %v", change, windows)
+		}
+	}
 	for _, change := range [][2]string{
-		{`"MINUTE"`, `"WEEK"`}, {`"intervalNum":1`, `"intervalNum":0`}, {`"intervalNum":1`, `"intervalNum":99999999`},
 		{`"limit":6000`, `"cap":6000`}, {`"rateLimitType"`, `"type"`},
 	} {
 		r.Reset([]byte(strings.Replace(spot, change[0], change[1], 1)))

@@ -328,8 +328,10 @@ func (s *Set) ban(holds []*hold, r *Reply) time.Duration {
 // opens the pools they are of, and corrects the file. If several hosts tell of
 // one pool, the lowest limit of every window holds.
 //
-// It is an error if a limit that the host is known to tell is not there; then
-// nothing changes. A limit that is not in the file is written to the log.
+// If a limit that the host is known to tell is not there, or makes no sense, the
+// last one that is known stays in force: what the host has told before, else that
+// of the file. That is an error in the log, but no reason to stand still. A limit
+// that is not in the file is written to the log, too.
 func (s *Set) SetLimits(host string, windows []Window) error {
 	h, ok := s.hosts[host]
 	if !ok {
@@ -343,19 +345,35 @@ func (s *Set) SetLimits(host string, windows []Window) error {
 			continue
 		}
 		if err := w.check(); err != nil {
-			return err
+			s.log.Error(journal.BadLimit, journal.Host, host, journal.Code, w.Kind, "every", w.Every, "limit", w.Limit, journal.Err, err)
+			continue
 		}
 		told[name] = append(told[name], w)
 	}
-	for kind, name := range h.Tells {
-		if !slices.ContainsFunc(told[name], func(w Window) bool { return w.Kind == kind }) {
-			return fmt.Errorf("pool: %s does not tell the limit of %s", host, kind)
+	for _, kind := range slices.Sorted(maps.Keys(h.Tells)) {
+		name := h.Tells[kind]
+		if slices.ContainsFunc(told[name], func(w Window) bool { return w.Kind == kind }) {
+			continue
 		}
+		known := s.known(name, host, kind)
+		s.log.Error(journal.BadLimit, journal.Host, host, journal.Code, kind, journal.Err, "the exchange does not tell it", "used", fmt.Sprint(known))
+		told[name] = append(told[name], known...)
 	}
 	for _, name := range slices.Sorted(maps.Keys(told)) {
 		s.setLimits(name, host, told[name])
 	}
 	return nil
+}
+
+// known returns the last known limits of a kind: a host tells them, or the file.
+func (s *Set) known(name, host string, kind Kind) []Window {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	last, ok := s.sources[name][host]
+	if !ok {
+		last = s.limits.Pools[name].windows()
+	}
+	return slices.DeleteFunc(slices.Clone(last), func(w Window) bool { return w.Kind != kind })
 }
 
 func (s *Set) setLimits(name, host string, windows []Window) {

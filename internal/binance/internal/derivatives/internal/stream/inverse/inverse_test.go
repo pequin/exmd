@@ -139,7 +139,7 @@ func TestStreams(t *testing.T) {
 		}
 		c := conductor.New(log)
 		defer c.Close()
-		cfg := Config{Set: set, Member: c.Join("inverse"), Log: log, Options: []wscl.Option{wscl.NetDialer(server.Dial)}, url: "ws://exchange/first", second: "ws://exchange"}
+		cfg := Config{Set: set, Member: c.Join("inverse"), Log: log, Options: []wscl.Option{wscl.NetDialer(server.Dial)}, URL: "ws://exchange/first", Second: "ws://exchange"}
 
 		var mu sync.Mutex
 		got := map[string][]string{}
@@ -181,10 +181,10 @@ func TestStreams(t *testing.T) {
 		}
 
 		want := map[string][]string{
-			"trade":       {"1175989039", "1175989040", "1175989041"},
-			"agg":         {"550632795", "550632796"},
-			"diff":        {"12529411978399", "12529411978500"},
-			"slow":        {"12529412143668", "gap BTCUSD_270326 12529412143668 12529412143900", "12529412143999"},
+			"trade":       {"gap BTCUSD_PERP -1 0", "1175989039", "1175989040", "1175989041"},
+			"agg":         {"gap ETHUSD_PERP -1 0", "550632795", "550632796"},
+			"diff":        {"gap BTCUSD_PERP -1 0", "12529411978399", "12529411978500"},
+			"slow":        {"gap BTCUSD_270326 -1 0", "12529412143668", "gap BTCUSD_270326 12529412143668 12529412143900", "12529412143999"},
 			"quote":       {"12529412158136", "12529412158139"},
 			"liquidation": {"gap XRPUSD_PERP -1 0", "1798050580225000000", "1798050581225000000"},
 			"mark":        {"BTCUSD_PERP 1798049310000000000", "BTCUSD_PERP 1798049311000000000"},
@@ -232,7 +232,7 @@ func TestLog(t *testing.T) {
 		}
 		c := conductor.New(log)
 		defer c.Close()
-		f := Trades(Config{Set: set, Member: c.Join("inverse"), Log: log, Options: []wscl.Option{wscl.NetDialer(server.Dial)}, url: "ws://exchange", second: "ws://exchange"},
+		f := Trades(Config{Set: set, Member: c.Join("inverse"), Log: log, Options: []wscl.Option{wscl.NetDialer(server.Dial)}, URL: "ws://exchange", Second: "ws://exchange"},
 			func(*market.Trade) {}, func(market.Gap) {})
 		f.Add(feed.Stream{Symbol: "BTCUSD_PERP"})
 		time.Sleep(time.Minute)

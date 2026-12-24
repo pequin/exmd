@@ -172,6 +172,8 @@ type Feed[E any] struct {
 
 	events, repeats, waited, gaps atomic.Int64
 
+	names sync.Map // the streams of the dispatcher by symbol, for others
+
 	board[E] // of the dispatcher
 }
 
@@ -225,6 +227,22 @@ func (f *Feed[E]) Add(streams ...Stream) {
 // Remove removes streams. An event or two may still come after it returns.
 func (f *Feed[E]) Remove(symbols ...string) {
 	f.post(func() { f.remove(symbols) })
+}
+
+// Unbroken reports whether everything that the exchange has sent of a stream
+// between two moments has come. Then what is missing the exchange has not sent.
+// If in doubt it says no, and so it does for the last second or two: ask again.
+func (f *Feed[E]) Unbroken(symbol string, from, to time.Time) bool {
+	s, ok := f.names.Load(symbol)
+	return ok && s.(*stream[E]).unbroken(from, to, true)
+}
+
+// Listened reports whether the exchange had a working connection all the time
+// between two moments to send a stream over. If nothing has come, it was not our
+// fault. Otherwise it is like Unbroken.
+func (f *Feed[E]) Listened(symbol string, from, to time.Time) bool {
+	s, ok := f.names.Load(symbol)
+	return ok && s.(*stream[E]).unbroken(from, to, false)
 }
 
 // Close ends all streams. After it returns, there are no more events.

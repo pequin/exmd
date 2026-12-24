@@ -123,6 +123,7 @@ type Conductor struct {
 	floods  int       // seconds in a row with too much traffic
 	delays  int       // and with too many connections behind
 	keepsUp bool      // hardly any connection is behind now
+	starved time.Time // when memory was short last, and not only the processor
 }
 
 type request struct {
@@ -303,8 +304,8 @@ func (c *Conductor) pick(now time.Time) *request {
 	}
 	last := Settle
 	switch {
-	case c.state == Burst && c.keepsUp:
-		last = Restore // more copies are more than ever worth it
+	case c.state != Calm && c.keepsUp && now.Sub(c.starved) >= quietFor:
+		last = Restore // more copies are more than ever worth it, one after another
 	case c.state != Calm:
 		last = Relieve
 	}
@@ -368,6 +369,9 @@ func (c *Conductor) watch(now time.Time) {
 	}
 	if short.processor || short.memory {
 		c.bad = now
+		if short.memory {
+			c.starved = now
+		}
 		c.turnTo(Tight, "processor", short.processor, "memory", short.memory, "late", short.late)
 	}
 	if c.state != Calm && now.Sub(c.bad) >= quietFor {

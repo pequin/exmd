@@ -128,6 +128,7 @@ func (f *Feed[E]) add(streams []Stream) {
 			x = &stream[E]{f: f, symbol: n.Symbol, name: f.kind.StreamOf(n.Symbol), lane: lane[E]{symbol: n.Symbol}}
 			x.last.Store(none)
 			f.streams[n.Symbol] = x
+			f.names.Store(n.Symbol, x)
 		} else if x.wanted.Load() {
 			continue
 		}
