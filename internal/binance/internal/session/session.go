@@ -114,6 +114,11 @@ type Config struct {
 	// nothing. An error of Permit counts as a failed attempt. nil: go ahead.
 	Permit func(ctx context.Context, replacing bool) (done func(), err error)
 
+	// Pause is told when the session is about to wait before the next attempt to
+	// connect, for how long, and why the last one has come to nothing; nil if
+	// it has not, but the connection has ended since. It may be nil.
+	Pause func(err error, d time.Duration)
+
 	// Other is a second address with the same data. The session goes there when
 	// it does not work at Host: no connection, or one that does not live for a
 	// minute, or see Conn.Elsewhere. After an hour it tries to come back, and
@@ -278,8 +283,9 @@ func (s *Session) settle(current, next *Conn) bool {
 
 // open tries until a connection is open. It returns nil after Close.
 func (s *Session) open(delay *time.Duration, replacing bool) *Conn {
+	var last error
 	for {
-		if *delay > 0 && !s.sleep(*delay/2+rand.N(*delay/2)) {
+		if *delay > 0 && !s.pause(last, *delay/2+rand.N(*delay/2)) {
 			return nil
 		}
 		at, away := s.where()
@@ -291,8 +297,9 @@ func (s *Session) open(delay *time.Duration, replacing bool) *Conn {
 		if s.ctx.Err() != nil {
 			return nil
 		}
+		last = err
 		if ban, ok := errors.AsType[*pool.BanError](err); ok {
-			if !s.sleep(time.Until(ban.Until)) {
+			if !s.pause(err, time.Until(ban.Until)) {
 				return nil
 			}
 			*delay = minDelay // not all at the same moment
@@ -314,6 +321,15 @@ func (s *Session) open(delay *time.Duration, replacing bool) *Conn {
 
 func longer(delay time.Duration) time.Duration {
 	return min(max(2*delay, minDelay), maxDelay)
+}
+
+// pause waits before the next attempt. It returns false if the session is closed
+// meanwhile.
+func (s *Session) pause(why error, d time.Duration) bool {
+	if s.cfg.Pause != nil {
+		s.cfg.Pause(why, d)
+	}
+	return s.sleep(d)
 }
 
 // sleep returns false if the session is closed meanwhile.
