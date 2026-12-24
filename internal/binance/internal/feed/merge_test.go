@@ -574,6 +574,35 @@ func TestMerge(t *testing.T) {
 	})
 }
 
+// TestOldLanes: what has brought nothing for a week is forgotten when something
+// new comes, and nothing else is.
+func TestOldLanes(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		j := newJoint(t, testKind)
+		l, _ := j.copy()
+		in := func(lane string, n int64) { j.take(l, Order{First: n, Last: n, Lane: lane}) }
+		in("OLD", 1)
+		in("QUIET", 1)
+		time.Sleep(laneFor / 2)
+		in("QUIET", 2)
+		time.Sleep(laneFor/2 - time.Minute)
+		in("NEW", 1)
+		if n := len(j.x.lanes); n != 3 {
+			t.Errorf("%d lanes before the week is over, want 3", n)
+		}
+		time.Sleep(laneEvery)
+		in("NEW", 2)
+		in("NEWER", 1)
+		if n := len(j.x.lanes); n != 3 || j.x.lanes["OLD"] != nil {
+			t.Errorf("%d lanes after it, want 3 without OLD", n)
+		}
+		j.see("all", []int64{1, 1, 2, 1, 2, 1})
+		in("QUIET", 3)
+		in("OLD", 7) // nobody knows any more what was before it
+		j.see("later", []int64{3, 7})
+	})
+}
+
 var (
 	firstSeed = flag.Uint64("first", 0, "the first seed of the models")
 	seeds     = flag.Uint64("seeds", 0, "how many seeds the models try; 0: as many as is quick")

@@ -114,6 +114,10 @@ type Config struct {
 	// nothing. An error of Permit counts as a failed attempt. nil: go ahead.
 	Permit func(ctx context.Context, replacing bool) (done func(), err error)
 
+	// Later tells whether the attempt to connect that waits for the limits of the
+	// exchange can go after those of others, see pool.Set.Dial. nil: it cannot.
+	Later func() bool
+
 	// Pause is told when the session is about to wait before the next attempt to
 	// connect, for how long, and why the last one has come to nothing; nil if
 	// it has not, but the connection has ended since. It may be nil.
@@ -358,7 +362,7 @@ func (s *Session) connect(at Address, away bool, log *slog.Logger, replacing boo
 			done()
 		}
 	}()
-	ticket, err := s.cfg.Set.Dial(s.ctx, at.Host)
+	ticket, err := s.cfg.Set.Dial(s.ctx, at.Host, s.cfg.Later)
 	if err != nil {
 		return nil, err
 	}

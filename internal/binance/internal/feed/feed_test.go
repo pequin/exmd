@@ -304,6 +304,8 @@ type rig struct {
 	l    *logs
 	c    *conductor.Conductor
 	stop func()
+
+	overdue int // how many actions may take longer than the conductor waits
 }
 
 // numbered is the kind of the streams of the exchange.
@@ -354,7 +356,7 @@ func (r *rig) close() {
 		r.t.Errorf("Close takes %v", took)
 	}
 	time.Sleep(2 * lease)
-	if n := r.l.count(`msg="action overdue"`); n > 0 {
+	if n := r.l.count(`msg="action overdue"`); n > r.overdue {
 		r.t.Errorf("the conductor has waited in vain %d times", n)
 	}
 	for _, s := range r.sockets { // the dispatcher has gone
@@ -1102,6 +1104,106 @@ func TestGone(t *testing.T) {
 				t.Error("B does not come")
 			}
 		})
+	})
+}
+
+// TestForget: a stream that has been removed is forgotten, but not as long as
+// something of it may be on its way; one that has come back is not.
+func TestForget(t *testing.T) {
+	test(t, func(t *testing.T) {
+		r := newRig(t, newExchange(t), numbered(), 100*time.Millisecond)
+		defer r.close()
+		r.u.chaos = true
+		r.Add(Stream{"A", 0}, Stream{"B", 0}, Stream{"C", 0})
+		time.Sleep(time.Minute)
+		r.Remove("B", "C")
+		time.Sleep(forgetIn / 2)
+		r.Add(Stream{"C", 0})
+		see := func(when, want string) {
+			t.Helper()
+			var have []string
+			r.inside(func() { have = slices.Sorted(maps.Keys(r.streams)) })
+			named := 0
+			r.names.Range(func(any, any) bool { named++; return true })
+			if got := strings.Join(have, ""); got != want || named != len(want) {
+				t.Errorf("%s: %s and %d names, want %s", when, got, named, want)
+			}
+		}
+		time.Sleep(forgetIn/2 - 5*time.Second)
+		see("before", "ABC")
+		time.Sleep(10 * time.Second)
+		see("after", "AC")
+		r.Add(Stream{"B", 0})
+		time.Sleep(time.Minute)
+		see("again", "ABC")
+		r.u.see(func() {
+			if r.u.got["B"] < 1100 {
+				t.Errorf("B has brought %d events", r.u.got["B"])
+			}
+		})
+	})
+}
+
+// TestLater: only the first copy of a stream that has none goes before others.
+func TestLater(t *testing.T) {
+	for _, c := range []struct {
+		side        int
+		alive, want bool
+	}{{0, false, false}, {0, true, true}, {1, false, true}, {1, true, true}} {
+		x, y := &stream[event]{}, &stream[event]{}
+		x.copies.links = []*link[event]{{stream: x, live: true}}
+		y.copies.links = []*link[event]{{stream: y, live: c.alive}}
+		s := &socket[event]{side: c.side}
+		s.carries.Store(&[]*stream[event]{x, y})
+		if got := s.later(); got != c.want {
+			t.Errorf("%+v: %v", c, got)
+		}
+	}
+}
+
+// TestTotalCut: the network has been away, and there are more connections than
+// may be opened in five minutes. First of all every stream gets one.
+func TestTotalCut(t *testing.T) {
+	test(t, func(t *testing.T) {
+		const many = 180
+		kind := numbered()
+		kind.PerSocket = 1
+		r := newRig(t, newExchange(t), kind, 10*time.Second)
+		defer r.close()
+		r.overdue = 10 // the conductor has let them through, and the limit has not
+		for i := range many {
+			r.Add(Stream{fmt.Sprintf("S%d", i), 0})
+		}
+		time.Sleep(11 * time.Minute)
+		if n := len(r.x.alive()); n != 2*many {
+			t.Fatalf("%d connections, want %d", n, 2*many)
+		}
+		alive := func() (streams, copies int) {
+			r.inside(func() {
+				for _, x := range r.streams {
+					if x.alive(nil) {
+						streams++
+					}
+				}
+				copies = len(r.x.alive())
+			})
+			return streams, copies
+		}
+		for _, c := range r.x.alive() {
+			c.Break()
+		}
+		time.Sleep(15 * time.Second)
+		if streams, _ := alive(); streams != many {
+			t.Errorf("after 15 s %d of %d streams have a copy", streams, many)
+		}
+		time.Sleep(time.Minute)
+		if _, copies := alive(); copies != 270 {
+			t.Errorf("after a minute %d connections, want nine tenths of the limit", copies)
+		}
+		time.Sleep(5 * time.Minute)
+		if streams, copies := alive(); streams != many || copies != 2*many {
+			t.Errorf("later %d streams have a copy, %d connections", streams, copies)
+		}
 	})
 }
 

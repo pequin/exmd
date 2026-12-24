@@ -245,6 +245,12 @@ func (s *socket[E]) needed() bool {
 	return slices.ContainsFunc(*s.carries.Load(), func(x *stream[E]) bool { return !x.alive(nil) })
 }
 
+// later reports whether the connections of others go first when there is a limit
+// to wait for. If the network was gone, all copies of all streams are to be
+// opened anew, more than the exchange lets us open in five minutes: first
+// one of every stream, and only then the second ones.
+func (s *socket[E]) later() bool { return s.side == 1 || !s.needed() }
+
 var errRefused = errors.New("feed: the exchange has refused the subscription")
 
 // request sends a message and waits for the answer in l.pending. It returns false

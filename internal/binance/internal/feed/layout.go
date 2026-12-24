@@ -50,6 +50,7 @@ const (
 	singleFor  = 10 * time.Minute // since the machine was short of something last, until the second copies come back
 	breakAgain = time.Minute      // two breaks within it are the fault of the socket
 	muteFor    = 30               // seconds in which only the other copy brings something, until something is done
+	forgetIn   = 10 * time.Minute // after a stream was removed; no event of it is on its way any more
 )
 
 // place is a stream on a socket.
@@ -95,7 +96,7 @@ type shelf[E any] struct {
 
 // board is the layout.
 type board[E any] struct {
-	streams map[string]*stream[E] // by symbol; those that have been removed stay
+	streams map[string]*stream[E] // by symbol; those that have been removed stay for a while
 	sockets []*socket[E]
 	budget  float64 // bytes a second for a socket
 	most    int     // streams on a socket
@@ -146,6 +147,7 @@ func (f *Feed[E]) remove(symbols []string) {
 			continue
 		}
 		x.wanted.Store(false)
+		x.removed = time.Now()
 		if f.move != nil && f.move.from.stream == x {
 			f.abandon()
 		}
@@ -157,6 +159,18 @@ func (f *Feed[E]) remove(symbols []string) {
 		}
 	}
 	f.sweep()
+}
+
+// forget lets go of the streams that have been removed: hundreds of options
+// expire every day. It does so only when nothing of them can be on its way, so
+// that one that is added again never has two events at a time.
+func (f *Feed[E]) forget(now time.Time) {
+	for symbol, x := range f.streams {
+		if !x.wanted.Load() && now.Sub(x.removed) >= forgetIn {
+			delete(f.streams, symbol)
+			f.names.Delete(symbol)
+		}
+	}
 }
 
 // fill finds a socket for every copy that has none and is due.
@@ -232,7 +246,7 @@ func (s *socket[E]) bring(places []*place[E]) {
 	s.recount()
 	if s.session == nil {
 		f := s.f
-		cfg := session.Config{Host: f.cfg.Host, URL: f.cfg.URL, Other: f.cfg.Second, Set: f.cfg.Set, Log: f.cfg.Log, Options: f.cfg.Options, Permit: s.permit}
+		cfg := session.Config{Host: f.cfg.Host, URL: f.cfg.URL, Other: f.cfg.Second, Set: f.cfg.Set, Log: f.cfg.Log, Options: f.cfg.Options, Permit: s.permit, Later: s.later}
 		if s.side == 1 && f.cfg.Second.URL != "" {
 			cfg.Host, cfg.URL, cfg.Other = f.cfg.Second.Host, f.cfg.Second.URL, session.Address{Host: f.cfg.Host, URL: f.cfg.URL}
 		}
@@ -471,6 +485,7 @@ func (f *Feed[E]) tick(now time.Time) {
 	if f.most < f.kind.PerSocket && now.Sub(f.fewer) >= fewerFor {
 		f.most = min(f.kind.PerSocket, f.limits.Streams)
 	}
+	f.forget(now)
 	f.spare(now)
 	f.fill(now)
 	for _, s := range f.sockets {

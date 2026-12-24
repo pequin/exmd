@@ -16,6 +16,7 @@ package feed
 
 import (
 	"bytes"
+	"maps"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -41,6 +42,12 @@ const (
 	// idle and then proof events come over a connection that is not behind.
 	idle  = time.Minute
 	proof = 3
+
+	// A lane without an event for laneFor is forgotten: its option has expired
+	// long ago. Whenever a new one comes, but not more often than laneEvery, the
+	// old ones are looked for.
+	laneFor   = 7 * 24 * time.Hour
+	laneEvery = time.Hour
 )
 
 // carrier is what a stream wants to know of a connection. It is a session.Conn.
@@ -61,6 +68,7 @@ type stream[E any] struct {
 	mu      sync.Mutex // held while an event is given out, so that they go one by one
 	lane[E]            // of the events that name none; of a stream with others, last is that of any
 	lanes   map[string]*lane[E]
+	swept   int64      // when old lanes were looked for last, by Feed.now
 	spare   *parser[E] // for events that have waited
 	waking  bool       // a timer runs for them
 
@@ -75,8 +83,9 @@ type stream[E any] struct {
 	}
 
 	// Of the dispatcher.
-	seats [2]seat[E]
-	load  float64 // bytes a second
+	seats   [2]seat[E]
+	load    float64 // bytes a second
+	removed time.Time
 }
 
 // lane is events with numbers that go on. All of it is under stream.mu, but
@@ -187,6 +196,10 @@ func (s *stream[E]) laneOf(o Order) *lane[E] {
 	if n == nil {
 		if s.lanes == nil {
 			s.lanes = map[string]*lane[E]{}
+		}
+		if now := s.f.now(); now-s.swept >= int64(laneEvery) {
+			s.swept = now
+			maps.DeleteFunc(s.lanes, func(_ string, n *lane[E]) bool { return len(n.held) == 0 && now-n.at.Load() >= int64(laneFor) })
 		}
 		n = &lane[E]{symbol: o.Lane}
 		n.last.Store(none)

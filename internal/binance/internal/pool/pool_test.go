@@ -1161,7 +1161,7 @@ func TestParallel(t *testing.T) {
 				}
 				wg.Go(func() {
 					defer cancel()
-					ticket, err := s.Dial(ctx, "ws")
+					ticket, err := s.Dial(ctx, "ws", nil)
 					if err != nil {
 						if err != context.Canceled {
 							t.Error(err)
@@ -1212,7 +1212,7 @@ func TestParallel(t *testing.T) {
 		var wg sync.WaitGroup
 		for range limit {
 			wg.Go(func() {
-				ticket, err := s.Dial(t.Context(), "ws")
+				ticket, err := s.Dial(t.Context(), "ws", nil)
 				if err != nil {
 					t.Error(err)
 					return
@@ -1230,7 +1230,7 @@ func TestParallel(t *testing.T) {
 		time.Sleep(6 * time.Minute)
 		var tickets []*Ticket
 		for range 4 {
-			ticket, err := s.Dial(t.Context(), "ws")
+			ticket, err := s.Dial(t.Context(), "ws", nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1238,7 +1238,7 @@ func TestParallel(t *testing.T) {
 		}
 		s.pools["handshake"].limit([]Window{{Kind: Connections, Every: 5 * time.Minute, Limit: 4, Sliding: true}})
 		wg.Go(func() {
-			ticket, err := s.Dial(t.Context(), "ws")
+			ticket, err := s.Dial(t.Context(), "ws", nil)
 			if err != nil {
 				t.Error(err)
 				return
@@ -1254,5 +1254,124 @@ func TestParallel(t *testing.T) {
 		if took := time.Since(start); took < 5*time.Minute+time.Second {
 			t.Errorf("a fifth connection after %v", took)
 		}
+	})
+}
+
+// TestLater: whoever can wait lets others go first, also when it has waited for
+// longer, holds the pool already, or changes its mind; and it leaves a tenth of
+// the limit to them.
+func TestLater(t *testing.T) {
+	type rig struct {
+		p  *pool
+		mu sync.Mutex
+		in []string // who has got it, in order
+	}
+	open := func(limit int) *rig {
+		return &rig{p: newPool("dial", []Window{{Kind: Connections, Every: time.Minute, Limit: limit, Sliding: true}}, 0, false, true, 1)}
+	}
+	dial := func(t *testing.T, r *rig, name string, later func() bool) {
+		go func() {
+			h, err := r.p.acquire(t.Context(), Cost{Connections: 1}, false, false, later)
+			if err != nil {
+				return
+			}
+			r.mu.Lock()
+			r.in = append(r.in, name)
+			r.mu.Unlock()
+			time.Sleep(100 * time.Millisecond)
+			h.done(time.Now(), &Reply{Status: 101})
+		}()
+		synctest.Wait()
+	}
+	see := func(t *testing.T, r *rig, when string, want ...string) {
+		t.Helper()
+		synctest.Wait()
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		if !slices.Equal(r.in, want) {
+			t.Errorf("%s: %v, want %v", when, r.in, want)
+		}
+	}
+	yes := func() bool { return true }
+
+	t.Run("queue", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			r := open(100)
+			dial(t, r, "a", nil)
+			dial(t, r, "late 1", yes)
+			dial(t, r, "late 2", yes)
+			dial(t, r, "b", nil)
+			dial(t, r, "c", func() bool { return false })
+			time.Sleep(time.Second)
+			see(t, r, "all", "a", "b", "c", "late 1", "late 2")
+		})
+	})
+	t.Run("holder", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			r := open(20)
+			var want []string
+			for range 18 {
+				dial(t, r, "late", yes)
+				time.Sleep(200 * time.Millisecond)
+				want = append(want, "late")
+			}
+			dial(t, r, "late 1", yes) // it holds the pool and waits for the window
+			dial(t, r, "late 2", yes)
+			time.Sleep(5 * time.Second)
+			see(t, r, "a tenth is left", want...)
+			dial(t, r, "a", nil)
+			see(t, r, "at once", append(want, "a")...)
+			dial(t, r, "b", nil)
+			dial(t, r, "c", nil)
+			time.Sleep(time.Second)
+			see(t, r, "all that the limit lets", append(want, "a", "b")...)
+			time.Sleep(time.Minute)
+			see(t, r, "all", append(want, "a", "b", "c", "late 1", "late 2")...)
+		})
+	})
+	t.Run("changes", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			r := open(20)
+			var want []string
+			for range 18 {
+				dial(t, r, "late", yes)
+				time.Sleep(200 * time.Millisecond)
+				want = append(want, "late")
+			}
+			var urgent atomic.Bool
+			dial(t, r, "late 1", yes)
+			dial(t, r, "late 2", func() bool { return !urgent.Load() })
+			time.Sleep(5 * time.Second)
+			see(t, r, "before", want...)
+			urgent.Store(true)
+			time.Sleep(turning)
+			see(t, r, "after", append(want, "late 2")...)
+			time.Sleep(2 * time.Minute)
+			see(t, r, "all", append(want, "late 2", "late 1")...)
+		})
+	})
+	t.Run("gives up", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			r := open(1)
+			dial(t, r, "a", nil)
+			time.Sleep(time.Second)
+			ctx, cancel := context.WithCancel(t.Context())
+			over := make(chan error)
+			go func() {
+				_, err := r.p.acquire(ctx, Cost{Connections: 1}, false, false, yes)
+				over <- err
+			}()
+			synctest.Wait()
+			dial(t, r, "b", nil) // has taken the pool from it
+			cancel()
+			if err := <-over; err != context.Canceled {
+				t.Error(err)
+			}
+			time.Sleep(2 * time.Minute)
+			see(t, r, "the pool goes on", "a", "b")
+			dial(t, r, "c", nil)
+			see(t, r, "the pool goes on", "a", "b", "c")
+			time.Sleep(time.Second)
+		})
 	})
 }

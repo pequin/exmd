@@ -482,7 +482,7 @@ func TestLog(t *testing.T) {
 		}
 
 		// A dial, which is of two pools.
-		if ticket, err = s.Dial(t.Context(), "ws"); err != nil {
+		if ticket, err = s.Dial(t.Context(), "ws", nil); err != nil {
 			t.Fatal(err)
 		}
 		time.Sleep(30 * time.Millisecond)

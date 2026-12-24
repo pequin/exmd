@@ -123,8 +123,12 @@ type pool struct {
 type waiter struct {
 	ready    chan struct{} // closed when the pool is handed over or err is set
 	err      error
-	deadline time.Time // zero: none
+	deadline time.Time   // zero: none
+	later    func() bool // see acquire
 }
+
+// waits reports whether others go first.
+func (w *waiter) waits() bool { return w.later != nil && w.later() }
 
 func newPool(name string, windows []Window, reserve float64, trusted, open bool, parallel int) *pool {
 	p := &pool{
@@ -153,13 +157,26 @@ type hold struct {
 // to end.
 const patience = 2 * time.Second
 
+const (
+	// kept is the share of a sliding window that is left to those who cannot
+	// wait: when they come, those who can must not have used it all up.
+	kept = 0.1
+
+	// turning is how often one who holds the pool and lets others go first, asks
+	// whether he still can.
+	turning = time.Second
+)
+
 // acquire takes the pool, waits until cost fits and charges it. service lets
 // the request through while the pool is closed. alone asks that no other
-// request be on its way together with this one; that is not certain.
-func (p *pool) acquire(ctx context.Context, cost Cost, service, alone bool) (*hold, error) {
-	if err := p.enter(ctx); err != nil {
+// request be on its way together with this one; that is not certain. As long as
+// later says yes, those go first of whom it says no or who have none. It is
+// called under the lock of the pool.
+func (p *pool) acquire(ctx context.Context, cost Cost, service, alone bool, later func() bool) (*hold, error) {
+	if err := p.enter(ctx, later); err != nil {
 		return nil, err
 	}
+	self := &waiter{later: later}
 	patient := time.Now().Add(patience)
 	for {
 		if wait := time.Until(patient); alone && wait > 0 && p.others() {
@@ -169,7 +186,8 @@ func (p *pool) acquire(ctx context.Context, cost Cost, service, alone bool) (*ho
 			}
 			continue
 		}
-		wait, certain, err := p.charge(cost, service)
+		waits := self.waits()
+		wait, certain, err := p.charge(cost, service, waits)
 		if err != nil {
 			p.leave()
 			return nil, err
@@ -177,16 +195,28 @@ func (p *pool) acquire(ctx context.Context, cost Cost, service, alone bool) (*ho
 		if wait == 0 {
 			return p.depart(cost, alone), nil
 		}
+		if waits {
+			if yielded, err := p.yield(ctx, later); err != nil {
+				return nil, err
+			} else if yielded {
+				continue
+			}
+		}
 		if certain {
 			until := time.Now().Add(wait)
 			if deadline, ok := ctx.Deadline(); ok && deadline.Before(until) {
 				p.leave()
 				return nil, ErrExhausted
 			}
-			p.mu.Lock()
-			p.blocked = until
-			p.mu.Unlock()
-			p.dismiss(ErrExhausted, func(w *waiter) bool { return !w.deadline.IsZero() && w.deadline.Before(until) })
+			if !waits { // else others may go sooner
+				p.mu.Lock()
+				p.blocked = until
+				p.mu.Unlock()
+				p.dismiss(ErrExhausted, func(w *waiter) bool { return !w.deadline.IsZero() && w.deadline.Before(until) })
+			}
+		}
+		if waits {
+			wait = min(wait, turning)
 		}
 		if err := p.sleep(ctx, wait); err != nil {
 			p.leave()
@@ -216,7 +246,7 @@ func (p *pool) others() bool {
 }
 
 // enter waits in the queue for the pool to be free.
-func (p *pool) enter(ctx context.Context) error {
+func (p *pool) enter(ctx context.Context, later func() bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -226,15 +256,47 @@ func (p *pool) enter(ctx context.Context) error {
 		p.mu.Unlock()
 		return nil
 	}
-	w := &waiter{ready: make(chan struct{})}
-	w.deadline, _ = ctx.Deadline()
+	w := newWaiter(ctx, later)
 	if !w.deadline.IsZero() && w.deadline.Before(p.blocked) {
 		p.mu.Unlock()
 		return ErrExhausted
 	}
 	p.queue = append(p.queue, w)
 	p.mu.Unlock()
+	p.notify() // the holder may let it go first
+	return p.await(ctx, w)
+}
 
+func newWaiter(ctx context.Context, later func() bool) *waiter {
+	w := &waiter{ready: make(chan struct{}), later: later}
+	w.deadline, _ = ctx.Deadline()
+	return w
+}
+
+// yield hands the pool over to one in the queue who cannot wait, if there is
+// one, and waits until it comes back, before all others who can.
+func (p *pool) yield(ctx context.Context, later func() bool) (yielded bool, err error) {
+	p.mu.Lock()
+	i := p.urgent()
+	if i < 0 {
+		p.mu.Unlock()
+		return false, nil
+	}
+	next, w := p.queue[i], newWaiter(ctx, later)
+	p.queue = slices.Insert(slices.Delete(p.queue, i, i+1), 0, w)
+	close(next.ready)
+	p.mu.Unlock()
+	return true, p.await(ctx, w)
+}
+
+// urgent finds the first in the queue who cannot wait; -1: there is none. p.mu
+// is held.
+func (p *pool) urgent() int {
+	return slices.IndexFunc(p.queue, func(w *waiter) bool { return !w.waits() })
+}
+
+// await waits until the pool is handed over to w, who is in the queue.
+func (p *pool) await(ctx context.Context, w *waiter) error {
 	select {
 	case <-w.ready:
 		return w.err
@@ -288,7 +350,8 @@ func (p *pool) arrive() {
 	}
 }
 
-// leave hands the pool over to the next in the queue.
+// leave hands the pool over to the next in the queue who cannot wait, or to the
+// first of those who can.
 func (p *pool) leave() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -298,8 +361,9 @@ func (p *pool) leave() {
 		p.tell()
 		return
 	}
-	w := p.queue[0]
-	p.queue = slices.Delete(p.queue, 0, 1)
+	i := max(0, p.urgent())
+	w := p.queue[i]
+	p.queue = slices.Delete(p.queue, i, i+1)
 	close(w.ready)
 }
 
@@ -319,8 +383,9 @@ func (p *pool) dismiss(err error, which func(*waiter) bool) {
 
 // charge adds cost to every window and returns 0, or returns how long to wait
 // before trying again. It is not certain that the wait is that long if the end
-// of a request on its way may make room.
-func (p *pool) charge(cost Cost, service bool) (wait time.Duration, certain bool, err error) {
+// of a request on its way may make room. waits: the request is one that lets
+// others go first.
+func (p *pool) charge(cost Cost, service, waits bool) (wait time.Duration, certain bool, err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	now := time.Now()
@@ -347,6 +412,9 @@ func (p *pool) charge(cost Cost, service bool) (wait time.Duration, certain bool
 		}
 		if w.Sliding {
 			w.slide(now)
+			if waits {
+				limit = max(n, limit-int(float64(limit)*kept))
+			}
 			if d := w.frees(now, n, limit); d > 0 {
 				wait, certain = max(wait, d), true
 			}

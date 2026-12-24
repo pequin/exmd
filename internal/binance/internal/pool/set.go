@@ -126,6 +126,10 @@ type Ticket struct {
 // Errors: ErrExhausted, ErrBanned, ErrClosed, ErrTooHeavy, the error of ctx, or
 // an error of a call that is not in the weights file.
 func (s *Set) Acquire(ctx context.Context, call Call) (*Ticket, error) {
+	return s.acquire(ctx, call, nil)
+}
+
+func (s *Set) acquire(ctx context.Context, call Call, later func() bool) (*Ticket, error) {
 	s.mu.Lock()
 	charges, service, err := s.weights.charges(call)
 	alone := err == nil && s.weights.due(call, time.Now())
@@ -137,7 +141,7 @@ func (s *Set) Acquire(ctx context.Context, call Call) (*Ticket, error) {
 	// charges are in the order of the names of the pools, the same for every
 	// call, so two calls never wait for each other.
 	for _, c := range charges {
-		h, err := s.pools[c.Pool].acquire(ctx, Cost{c.Weight, c.Raw, c.Connections}, service, alone && s.pools[c.Pool].trusted)
+		h, err := s.pools[c.Pool].acquire(ctx, Cost{c.Weight, c.Raw, c.Connections}, service, alone && s.pools[c.Pool].trusted, later)
 		if err != nil {
 			for _, h := range t.holds {
 				h.refund()
@@ -217,8 +221,12 @@ func (s *Set) Now(call Call) (now stamp.Time, ok bool) {
 
 // Dial waits for the right to open a connection to a host. End the ticket with
 // Done when the handshake has succeeded or has been refused.
-func (s *Set) Dial(ctx context.Context, host string) (*Ticket, error) {
-	return s.Acquire(ctx, Call{Host: host, Name: dial})
+//
+// later tells whether others may go first: those of whom it says no, or who have
+// none. It is asked again and again while the connection waits, so it may change
+// its mind; it must be quick and must not call the Set.
+func (s *Set) Dial(ctx context.Context, host string, later func() bool) (*Ticket, error) {
+	return s.acquire(ctx, Call{Host: host, Name: dial}, later)
 }
 
 // Sending tells that the request goes out only now, because something had to be
