@@ -29,6 +29,7 @@ package linear
 
 import (
 	"log/slog"
+	"strings"
 
 	"github.com/pequin/wscl"
 
@@ -354,8 +355,8 @@ func readSession(r *wire.Reader, _ string, s *market.Session) {
 	*s = market.Session{}
 	for name := range r.Object(sessionFields) {
 		switch name {
-		case "e":
-			s.Market = string(r.Text())
+		case "e": // "KR_EquityUpdate"; REST calls it KR_EQUITY
+			s.Market = strings.ToUpper(strings.TrimSuffix(string(r.Text()), "Update"))
 		case "E":
 			s.Event = r.Milli()
 		case "t":

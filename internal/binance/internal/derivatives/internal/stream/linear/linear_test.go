@@ -137,8 +137,8 @@ func TestRead(t *testing.T) {
 		Symbol: "XRPUSD", Index: num("0.76223708"), Bid: num("0.68601338"), Ask: num("0.83846079"), AutoBid: num("0.72412523"), AutoAsk: num("0.80034894"),
 	}}}, feed.Order{First: 1798046456000 * futures.Milli, Last: 1798046456000 * futures.Milli})
 	feedtest.Check(t, sessions, "tradingSession", "", all["tradingSession"][1], market.Session{
-		Market: "TW_EquityUpdate", State: "NO_TRADING", Begin: ms(1798003500000), End: ms(1798074000000), Event: ms(1798046455290),
-	}, feed.Order{First: 1798046455290 * futures.Milli, Last: 1798046455290 * futures.Milli, Lane: "TW_EquityUpdate"})
+		Market: "TW_EQUITY", State: "NO_TRADING", Begin: ms(1798003500000), End: ms(1798074000000), Event: ms(1798046455290),
+	}, feed.Order{First: 1798046455290 * futures.Milli, Last: 1798046455290 * futures.Milli, Lane: "TW_EQUITY"})
 	feedtest.Check(t, futures.Contracts, "!contractInfo", "", all["!contractInfo"][0], market.Contract{
 		Symbol: "IOTAUSDT", Event: ms(1669356423908),
 	}, feed.Order{First: 1669356423908 * futures.Milli, Last: 1669356423908 * futures.Milli, Lane: "IOTAUSDT"})
@@ -335,8 +335,8 @@ func TestStreams(t *testing.T) {
 		}
 
 		session := func(ms int64) (all []string) {
-			for _, m := range []string{"Commodity", "TW_Equity", "Equity", "FX", "KR_Equity", "CN_Equity", "HK_Equity"} {
-				all = append(all, fmt.Sprint(m, "Update ", ms*futures.Milli))
+			for _, m := range []string{"COMMODITY", "TW_EQUITY", "EQUITY", "FX", "KR_EQUITY", "CN_EQUITY", "HK_EQUITY"} {
+				all = append(all, fmt.Sprint(m, " ", ms*futures.Milli))
 			}
 			return all
 		}
