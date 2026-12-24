@@ -97,8 +97,8 @@ func TestWeights(t *testing.T) {
 			size, cost  int
 		}{
 			{"ping", "ping", 0, 1}, {"time", "time", 0, 1}, {"exchangeInfo", "exchangeInfo", 0, 20},
-			{"depth", "depth", 5, 5}, {"depth", "depth", 100, 5}, {"depth", "depth", 500, 25}, {"depth", "depth", 1000, 50}, {"depth", "depth", 5000, 250},
-			{"trades", "trades.recent", 0, 25}, {"aggTrades", "trades.aggregate", 0, 4}, {"", "trades.historical", 0, 25},
+			{"depth", "depth", 5, 5}, {"depth", "depth", 100, 5}, {"depth", "depth", 500, 25}, {"depth", "depth", 1000, 50}, {"depth", "depth", 5000, 250}, {"depth", "depth", 7500, 250},
+			{"trades", "trades.recent", 0, 25}, {"aggTrades", "trades.aggregate", 0, 4}, {"", "trades.historical", 0, 25}, {"", "blockTrades.historical", 0, 25},
 			{"klines", "klines", 0, 2}, {"uiKlines", "uiKlines", 0, 2}, {"avgPrice", "avgPrice", 0, 2}, {"", "referencePrice", 0, 2}, {"", "executionRules", 0, 2},
 			{"ticker/24hr", "ticker.24hr", 1, 2}, {"ticker/24hr", "ticker.24hr", 21, 40}, {"ticker/24hr", "ticker.24hr", pool.All, 80},
 			{"ticker/tradingDay", "ticker.tradingDay", 2, 8}, {"ticker", "ticker", 2, 8}, {"ticker", "ticker", 100, 200},

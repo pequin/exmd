@@ -109,8 +109,8 @@ func Open(cfg Config) (*Set, error) {
 	return s, nil
 }
 
-// Ticket is the right to make one request, now. End it with Done or Lost; what
-// comes after the first of them does nothing, so "defer t.Lost()" is safe.
+// Ticket is the right to make one request, now. End it with Done, Lost or
+// Unused; what comes after the first of them does nothing, so "defer t.Lost()" is safe.
 type Ticket struct {
 	set   *Set
 	call  Call
@@ -186,6 +186,21 @@ func (s *Set) Spare(ctx context.Context, call Call, share float64, even bool) er
 	return nil
 }
 
+// Banned returns a *BanError if the exchange has banned us, and nil else. Ask
+// before anything else that takes long, such as to connect; whoever has a
+// Ticket need not.
+func (s *Set) Banned() error {
+	for _, p := range s.pools {
+		p.mu.Lock()
+		until := p.banned
+		p.mu.Unlock()
+		if time.Now().Before(until) {
+			return &BanError{until}
+		}
+	}
+	return nil
+}
+
 // Now returns the time of the exchange by the clock of the pool that a call
 // draws from: it is that late at least. The clock of this machine does not
 // matter. ok is false until the exchange has replied to a call of this pool.
@@ -245,6 +260,16 @@ func (t *Ticket) Lost() {
 		now := time.Now()
 		for _, h := range t.holds {
 			t.report(h, now, &Reply{}, h.done(now, nil), 0, false)
+		}
+	})
+}
+
+// Unused gives the right back: the request has not gone out, and nothing is
+// spent.
+func (t *Ticket) Unused() {
+	t.once.Do(func() {
+		for _, h := range t.holds {
+			h.refund()
 		}
 	})
 }

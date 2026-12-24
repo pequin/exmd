@@ -273,7 +273,7 @@ func TestStale(t *testing.T) {
 // TestNearTurn: a reply that comes after the turn of the minute, but speaks of
 // the last one, leaves its request in both: the machine that counts may be
 // ahead of the one that writes the time. A count that does not tell its minute
-// holds for the present one.
+// is of the last one if it goes on from there, and may else be of either.
 func TestNearTurn(t *testing.T) {
 	for _, c := range []struct {
 		name  string
@@ -282,7 +282,8 @@ func TestNearTurn(t *testing.T) {
 	}{
 		{"with a count", func(*Reply) {}, 51},
 		{"without a count", func(r *Reply) { r.Used = nil }, 51},
-		{"a count without a time", func(r *Reply) { r.Server = 0; r.Used[0].Count = 300 }, 301},
+		{"a count without a time that goes on", func(r *Reply) { r.Server = 0; r.Used[0].Count = 52 }, 51},
+		{"a count without a time that does not", func(r *Reply) { r.Server = 0; r.Used[0].Count = 51 }, 52},
 	} {
 		synctest.Test(t, func(t *testing.T) {
 			m := newModel(0, 0, weight1m)
@@ -301,6 +302,93 @@ func TestNearTurn(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestTurnUntold: when the minute turns, a reply that does not tell the time
+// holds nobody up, however much of the last minute was used.
+func TestTurnUntold(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := newModel(0, 0, weight1m)
+		s := openSet(t, nil)
+		begin(t, s, m)
+		toTurn(m, 2*time.Second)
+		m.serve(Cost{Weight: weight1m.Limit - 100})
+		know(t, s, m, map[Call]int{timeCall: 1})
+		toTurn(m, 100*time.Millisecond)
+		slow := leave(t, s, m, depth(1000))[0]
+		reply := m.serve(Cost{Weight: 50, Raw: 1})
+		reply.Server = 0
+		time.Sleep(200 * time.Millisecond)
+		slow.Done(reply)
+		start := time.Now()
+		know(t, s, m, map[Call]int{depth(1000): 50})
+		if took := time.Since(start); took > time.Second {
+			t.Errorf("the next request took %v", took)
+		}
+	})
+}
+
+// TestTurnUnknown: as above, but nothing is known of the count of the last
+// minute, so this one may be of either.
+func TestTurnUnknown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := newModel(0, 0, weight1m)
+		s := openSet(t, nil)
+		begin(t, s, m)
+		toTurn(m, 0)
+		toTurn(m, 100*time.Millisecond)
+		m.serve(Cost{Weight: 400}) // of others
+		slow := leave(t, s, m, depth(1000))[0]
+		reply := m.serve(Cost{Weight: 50, Raw: 1})
+		reply.Server = 0
+		time.Sleep(200 * time.Millisecond)
+		slow.Done(reply)
+		leave(t, s, m, timeCall)
+		if used := s.pools["request"].windows[0].used; used < 450 {
+			t.Errorf("%d is used in the new minute, want 450 at least", used)
+		}
+	})
+}
+
+// TestUnused: a right that is given back costs nothing.
+func TestUnused(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := newModel(0, 0, weight1m)
+		s := openSet(t, nil)
+		begin(t, s, m)
+		before := s.pools["request"].windows[0].used
+		for range 100 {
+			ticket, err := s.Acquire(t.Context(), depth(1000))
+			if err != nil {
+				t.Fatal(err)
+			}
+			ticket.Unused()
+			ticket.Lost() // does nothing now
+		}
+		if used := s.pools["request"].windows[0].used; used != before {
+			t.Errorf("%d is used, was %d", used, before)
+		}
+	})
+}
+
+// TestAfterTurn: what leaves after the turn is of the new minute, even if the
+// count is higher than that of the last one.
+func TestAfterTurn(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := newModel(0, 0, weight1m)
+		s := openSet(t, nil)
+		begin(t, s, m)
+		toTurn(m, -time.Second)
+		m.serve(Cost{Weight: 400}) // of others
+		ticket := leave(t, s, m, depth(1000))[0]
+		reply := m.serve(Cost{Weight: 50, Raw: 1})
+		reply.Server = 0
+		time.Sleep(100 * time.Millisecond)
+		ticket.Done(reply)
+		if used := s.pools["request"].windows[0].used; used != 450 {
+			t.Errorf("%d is used, want 450", used)
+		}
+	})
 }
 
 // TestCheck: under a load that never pauses and never meets the limit, a new
@@ -922,7 +1010,13 @@ func TestTooManyAndBan(t *testing.T) {
 		if _, err := s.Acquire(t.Context(), Call{Host: "rest", Name: "funding"}); !errors.Is(err, ErrBanned) {
 			t.Errorf("another pool: %v", err)
 		}
+		if err := s.Banned(); !errors.Is(err, ErrBanned) {
+			t.Errorf("Banned: %v", err)
+		}
 		time.Sleep(2*time.Minute + banMargin)
+		if err := s.Banned(); err != nil {
+			t.Errorf("Banned after the ban: %v", err)
+		}
 		wait()
 
 		// A ban that does not say how long it is lasts for the shortest one.

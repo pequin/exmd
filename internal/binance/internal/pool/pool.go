@@ -514,6 +514,13 @@ func (w *window) settle(h *hold, n int, now time.Time, latest stamp.Time, r *Rep
 		w.miss(missing{n, min(first, w.index), last, now})
 		// The count is of one of these intervals.
 		for i := w.index; i <= last; i++ {
+			// An interval begins at 0. A count that goes on from the one before
+			// is of that one: nobody uses up so much in the moment since. Without
+			// this the new interval would seem used up, and all would wait for
+			// the next.
+			if before, known := w.told[i-1]; known && i > first && count >= before {
+				break
+			}
 			w.miss(missing{count - w.ended(i), i, i, now})
 		}
 	case about != unknown:
