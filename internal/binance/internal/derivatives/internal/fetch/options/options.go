@@ -74,13 +74,14 @@ func request(name string, size int, q *rscl.Query) rest.Request {
 	return rest.Request{Name: name, Size: size, Path: "/eapi/v1/" + name, Query: q}
 }
 
-// Symbol is an option that is traded.
+// Symbol is an option that is traded, or will be soon.
 type Symbol struct {
 	Symbol     string // "BTC-261225-50000-C"
 	Underlying string // what it is about: "BTCUSDT"
 	Quote      string
 	Contract   string // "CRYPTO_OPTIONS", "TRADFI_OPTIONS"
 	Type       string // of the underlying: "CRYPTO"
+	Pending    bool   // it is not traded yet
 	Call       bool   // the right to buy, else to sell
 	Strike     dnum.Decimal
 	Unit       dnum.Decimal // how many coins a contract is
@@ -94,10 +95,13 @@ type info struct {
 	symbols []Symbol
 }
 
-// Symbols is all options that are traded now. New ones are listed some time
-// before that and are not here yet. It tells the limiter what the
-// limits are, too, and that opens the pool: before the first Symbols the other
-// requests return pool.ErrClosed.
+// Symbols is all options that are traded now, and those that are about to be. So
+// there is time to ask for their streams before the first order. Their Book is
+// empty and its Last is 0. That trading has begun, Contracts of package stream
+// tells at once, and the exchange tells it here some 10 seconds later.
+//
+// It tells the limiter what the limits are, too, and that opens the pool: before
+// the first Symbols the other requests return pool.ErrClosed.
 func (c *Client) Symbols(ctx context.Context) ([]Symbol, error) {
 	i, err := c.rest.Read(ctx, request("exchangeInfo", 0, nil), readInfo)
 	if err != nil {
@@ -121,7 +125,7 @@ func readInfo(r *wire.Reader) (i info) {
 			i.windows, _ = r.RateLimits()
 		case "optionSymbols":
 			for range r.Array() {
-				if s, traded := readSymbol(r); traded {
+				if s, listed := readSymbol(r); listed {
 					i.symbols = append(i.symbols, s)
 				}
 			}
@@ -130,7 +134,7 @@ func readInfo(r *wire.Reader) (i info) {
 	return i
 }
 
-func readSymbol(r *wire.Reader) (s Symbol, traded bool) {
+func readSymbol(r *wire.Reader) (s Symbol, listed bool) {
 	for name := range r.Object(symbolFields) {
 		switch name {
 		case "symbol":
@@ -152,12 +156,14 @@ func readSymbol(r *wire.Reader) (s Symbol, traded bool) {
 		case "expiryDate":
 			s.Expiry = r.Milli()
 		case "status":
-			traded = string(r.Text()) == "TRADING"
+			status := string(r.Text())
+			s.Pending = status == "PENDING_TRADING"
+			listed = s.Pending || status == "TRADING"
 		case "filters":
 			s.PriceStep, s.SizeStep = r.Steps()
 		}
 	}
-	return s, traded
+	return s, listed
 }
 
 // depths is how many levels of an order book the exchange gives.

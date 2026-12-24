@@ -47,7 +47,7 @@ func TestRequests(t *testing.T) {
 		for _, r := range []resttest.Case{
 			{
 				Name: "exchangeInfo", Do: func() (any, error) { return resttest.Do(c.Symbols(ctx)) }, URI: "/eapi/v1/exchangeInfo", Call: "eapi/exchangeInfo",
-				Want: []Symbol{ // and one that is not traded yet
+				Want: []Symbol{ // and one that is not traded any more
 					{
 						Symbol: "BTC-261225-85000-C", Underlying: "BTCUSDT", Quote: "USDT", Contract: "CRYPTO_OPTIONS", Type: "CRYPTO", Call: true,
 						Strike: num("85000"), Unit: num("1"), Expiry: ms(1798185600000), PriceStep: num("5"), SizeStep: num("0.01"),
@@ -55,6 +55,10 @@ func TestRequests(t *testing.T) {
 					{
 						Symbol: "XRP-261225-0.8-P", Underlying: "XRPUSDT", Quote: "USDT", Contract: "CRYPTO_OPTIONS", Type: "CRYPTO",
 						Strike: num("0.8"), Unit: num("100"), Expiry: ms(1798185600000), PriceStep: num("0.01"), SizeStep: num("0.01"),
+					},
+					{
+						Symbol: "BTC-261230-50000-C", Underlying: "BTCUSDT", Quote: "USDT", Contract: "CRYPTO_OPTIONS", Type: "CRYPTO", Pending: true, Call: true,
+						Strike: num("50000"), Unit: num("1"), Expiry: ms(1798617600000), PriceStep: num("5"), SizeStep: num("0.01"),
 					},
 				},
 				Ignored: "timezone serverTime optionContracts baseAsset settleAsset nakedSell optionAssets name minPrice maxPrice minQty maxQty " +

@@ -114,7 +114,9 @@ func trades(log *slog.Logger) feed.Kind[market.Trade] {
 // that of an option: numbers are missing before a trade that has come. REST has
 // the last 100 trades of every option, hours of the busiest one. The other has
 // Next 0 and the asset for a Symbol: nobody has listened for a while, and any of
-// its options may have traded. The first one comes at the beginning.
+// its options may have traded. Tickers of package fetch/options tells which: those
+// whose Event is not before the last trade that has come. The first Gap of this
+// kind comes at the beginning, when nothing is missing yet.
 func Trades(cfg Config, emit func(t *market.Trade), gap func(g market.Gap)) *feed.Feed[market.Trade] {
 	return open(cfg, public, trades(journal.New(cfg.Log).With(journal.Host, limiter.LinearStream)), emit, gap)
 }
@@ -322,8 +324,9 @@ func readIndexPrices(r *wire.Reader, _ string, x *market.Indexes) {
 	}
 }
 
-// Contracts tells when an option has been listed: it is time to ask REST for
-// exchangeInfo. A Gap means the same; the first one comes at the beginning.
+// Contracts tells when trading of an option begins. REST has the option in
+// exchangeInfo before that, as one that is pending; if it is not known yet, ask
+// again. A Gap means the same; the first one comes at the beginning.
 //
 // It does not tell when options expire: that is Expiry of the Symbol, and it
 // takes a second or two until the last events are there.
