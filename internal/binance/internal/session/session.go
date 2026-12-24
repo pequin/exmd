@@ -392,7 +392,7 @@ func (s *Session) connect(at Address, away bool, log *slog.Logger, replacing boo
 	ticket.Done(reply)
 
 	c.opened = time.Now()
-	c.heard = c.opened
+	c.hear() // and maybe a Ping has been heard already
 	life := c.socket.Lifetime
 	c.until = c.opened.Add(life - life/ahead - rand.N(life/spread))
 	log.Info(journal.Connected, "took", c.opened.Sub(start))

@@ -387,6 +387,19 @@ func TestPermitBack(t *testing.T) {
 	})
 }
 
+// TestPingAtOnce: the exchange sends a Ping before we know that we are
+// connected. It is here for the race detector.
+func TestPingAtOnce(t *testing.T) {
+	for range 50 {
+		synctest.Test(t, func(t *testing.T) {
+			server := &fake.WebSocket{Opened: func(c *fake.Conn) { c.Ping(); c.Ping() }}
+			s, _ := start(t, server, &feed{t: t})
+			time.Sleep(time.Second)
+			s.Close()
+		})
+	}
+}
+
 // TestReplace: the owner asks for another connection; both bring data until
 // the new one is ready.
 func TestReplace(t *testing.T) {
