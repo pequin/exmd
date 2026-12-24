@@ -528,6 +528,17 @@ func TestOrder(t *testing.T) {
 	})
 }
 
+// TestHurry: only a symbol without a book is in a hurry.
+func TestHurry(t *testing.T) {
+	for why, want := range map[reason]bool{none: false, hole: true, begin: true, deeper: false, reached: false, old: false} {
+		n := &book{}
+		n.plan.why, n.plan.at = why, time.Now()
+		if got := n.next().Hurry; got != want {
+			t.Errorf("reason %d: %v", why, got)
+		}
+	}
+}
+
 // TestCut: all streams break at once, and the busiest symbols go first.
 func TestCut(t *testing.T) {
 	run(t, "", nil, func(t *testing.T, r *rig) {

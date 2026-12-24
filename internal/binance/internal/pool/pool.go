@@ -684,10 +684,11 @@ func (p *pool) limit(windows []Window) {
 
 // spare waits until a request that can wait may be made: nobody else wants the
 // pool, and no more than share of the limit will be used. even spreads such
-// requests over the whole of a calendar window.
-func (p *pool) spare(ctx context.Context, cost Cost, share float64, even bool) error {
+// requests over the whole of a calendar window. share is asked anew once a second
+// at least.
+func (p *pool) spare(ctx context.Context, cost Cost, share func() float64, even bool) error {
 	for {
-		wait, freed := p.hinders(cost, share, even)
+		wait, freed := p.hinders(cost, share(), even)
 		if wait <= 0 {
 			return ctx.Err()
 		}

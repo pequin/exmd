@@ -333,6 +333,69 @@ func TestShare(t *testing.T) {
 	})
 }
 
+// TestHurry: a queue with a small share goes up to the usual one as long as the
+// next row is in a hurry, at once, and not any longer.
+func TestHurry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		x := newExchange(t, nil)
+		x.open(t)
+		var mu sync.Mutex
+		count, hurry := 0, false
+		q := Open(Config{Set: x.set, Call: light, Share: 0.5})
+		defer q.Close()
+		for i := range 100 {
+			q.Add(fmt.Sprint(i), func() Plan {
+				mu.Lock()
+				defer mu.Unlock()
+				return Plan{At: time.Now(), Since: stamp.Time(i), Hurry: hurry}
+			}, func(ctx context.Context) (func(), error) {
+				err := x.do(ctx, light, 1)
+				mu.Lock()
+				count++
+				mu.Unlock()
+				return nil, err
+			})
+		}
+		see := func(when string, want int) {
+			t.Helper()
+			mu.Lock()
+			defer mu.Unlock()
+			if count < want-10 || count > want {
+				t.Errorf("%s: %d requests of 600, want %d", when, count, want)
+			}
+			count = 0
+		}
+		time.Sleep(time.Minute - time.Duration(time.Now().UnixNano()%int64(time.Minute)))
+		mu.Lock()
+		count = 0
+		mu.Unlock()
+		time.Sleep(30 * time.Second)
+		see("usually", 300)
+		mu.Lock()
+		hurry = true
+		mu.Unlock()
+		q.mu.Lock()
+		rows := slices.Clone(q.ready)
+		q.mu.Unlock()
+		for _, r := range rows {
+			r.Wake()
+		}
+		time.Sleep(20 * time.Second)
+		see("in a hurry", 210)
+		mu.Lock()
+		hurry = false
+		mu.Unlock()
+		q.mu.Lock()
+		rows = slices.Clone(q.ready)
+		q.mu.Unlock()
+		for _, r := range rows {
+			r.Wake()
+		}
+		time.Sleep(70*time.Second - time.Millisecond)
+		see("and afterwards", 300)
+	})
+}
+
 // TestFull: the limit is used up to the share, all rows get their turn, and what
 // others ask for goes first.
 func TestFull(t *testing.T) {

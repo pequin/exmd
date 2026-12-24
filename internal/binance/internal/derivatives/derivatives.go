@@ -220,7 +220,9 @@ const (
 	optionsLinger = 15 * time.Minute
 
 	// The snapshots that come by REST share a limit with the open interest, and
-	// are twenty times as heavy: they go only up to this part of it.
+	// are twenty times as heavy: they go only up to this part of it, unless there
+	// is no book at all. Then the open interest is asked for less often for some
+	// minutes: it can wait, and changes without a book are lost.
 	snapshotShare = 0.5
 )
 

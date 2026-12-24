@@ -71,7 +71,8 @@ type Config struct {
 
 	// Share is the part of the limit up to which the rows go; 0: 0.85. What
 	// others have used counts, too. Two queues of one pool take turns whatever
-	// their requests cost, so the one with the heavier ones needs a lower share.
+	// their requests cost, so the one with the heavier ones needs a lower share. As
+	// long as a row that goes next is in a hurry, it is 0.85 at least.
 	Share float64
 
 	Log *slog.Logger // nil: slog.Default
@@ -86,6 +87,10 @@ type Plan struct {
 	// Urgent: a row that is asked for so rarely that it is never compared with
 	// the others. It goes at its time and does not give way to anybody.
 	Urgent bool
+
+	// Hurry: data is being lost for want of this row, so it does not leave a part
+	// of the limit to another queue, see Config.Share.
+	Hurry bool
 }
 
 // Ask makes the request of a row. give, unless it is nil, gives out what has
@@ -354,7 +359,7 @@ func (q *Queue) serve() {
 		}
 		// Only when a request may go, choose which: until then others may have
 		// become more urgent.
-		if err := q.cfg.Set.Spare(q.ctx, q.cfg.Call, q.cfg.Share, q.cfg.Even); err != nil {
+		if err := q.cfg.Set.SpareBy(q.ctx, q.cfg.Call, q.share, q.cfg.Even); err != nil {
 			if q.ctx.Err() == nil {
 				log.Fatalf("poll: %v", err) // there is no such Call
 			}
@@ -371,6 +376,16 @@ func (q *Queue) serve() {
 		q.mu.Unlock()
 		q.run(r)
 	}
+}
+
+// share is the part of the limit up to which the next row may go.
+func (q *Queue) share() float64 {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	if len(q.ready) > 0 && q.ready[0].next.Hurry {
+		return max(share, q.cfg.Share)
+	}
+	return q.cfg.Share
 }
 
 // count counts a request that goes out. q.mu is held.

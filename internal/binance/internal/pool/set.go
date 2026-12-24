@@ -176,6 +176,12 @@ func (s *Set) Parallel(call Call) (name string, n int) {
 // ask for. While the pool is closed, or the exchange has told us to wait, Spare
 // waits too. It fails only if ctx ends or the call is not known.
 func (s *Set) Spare(ctx context.Context, call Call, share float64, even bool) error {
+	return s.SpareBy(ctx, call, func() float64 { return share }, even)
+}
+
+// SpareBy is Spare with a share that may change while the call waits. share must
+// be quick and must not use the Set.
+func (s *Set) SpareBy(ctx context.Context, call Call, share func() float64, even bool) error {
 	s.mu.Lock()
 	charges, _, err := s.weights.charges(call)
 	s.mu.Unlock()

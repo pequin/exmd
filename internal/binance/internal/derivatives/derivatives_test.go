@@ -584,6 +584,14 @@ func TestFollow(t *testing.T) {
 	})
 }
 
+// TestBusyUnknown: before the first contracts are switched on there is none to ask
+// about, and that is no reason to fall over.
+func TestBusyUnknown(t *testing.T) {
+	if got := (&side{}).busy(0); got != "" {
+		t.Errorf("the busiest is %q", got)
+	}
+}
+
 // TestBusiest: of the busiest contract only trades are wanted, and the order books
 // of another one go silent. That is noticed all the same.
 func TestBusiest(t *testing.T) {

@@ -313,9 +313,17 @@ func stream[E any](s *side, data Data, f *feed.Feed[E]) *feed.Feed[E] {
 	return f
 }
 
+// busy is the contract to ask about; "" as long as none is wanted.
+func (s *side) busy(i int) string {
+	if p := s.busiest[i].Load(); p != nil {
+		return *p
+	}
+	return ""
+}
+
 // watch has a Feed watched by one of the spares: 0 for Trades, 1 for Depth.
 func watch(s *side, i int, l listener) {
-	s.spares[i].over(l, func() string { return *s.busiest[i].Load() })
+	s.spares[i].over(l, func() string { return s.busy(i) })
 }
 
 func (s *side) trade(t *market.Trade) {
@@ -517,11 +525,11 @@ func (s *side) guard(logger *slog.Logger, aggs, slow func() streams) {
 	}
 	s.spares = []*spare{
 		newSpare(logger.With(journal.Stream, "@trade"), aggs, func(ctx context.Context) (func() bool, error) {
-			l, err := recent(ctx, *s.busiest[0].Load(), 1)
+			l, err := recent(ctx, s.busy(0), 1)
 			return func() bool { return len(l) > 0 && s.trades.Missing(&l[len(l)-1]) }, err
 		}),
 		newSpare(logger.With(journal.Stream, "@depth@0ms"), slow, func(ctx context.Context) (func() bool, error) {
-			b, err := ask(ctx, *s.busiest[1].Load(), 5)
+			b, err := ask(ctx, s.busy(1), 5)
 			return func() bool { return s.books.Missing(b.Symbol, b.Last) }, err
 		}),
 	}

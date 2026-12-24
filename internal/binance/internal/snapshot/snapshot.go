@@ -354,7 +354,10 @@ func (n *book) next() poll.Plan {
 	if n.plan.why == none {
 		return poll.Plan{}
 	}
-	return poll.Plan{At: n.plan.at, Since: rank(n.plan.why, n.plan.at), Weight: n.plan.weight}
+	return poll.Plan{
+		At: n.plan.at, Since: rank(n.plan.why, n.plan.at), Weight: n.plan.weight,
+		Hurry: n.plan.why == hole || n.plan.why == begin, // without a book the changes are worth nothing
+	}
 }
 
 // rank puts the reasons one after another: every one of them has a part of the

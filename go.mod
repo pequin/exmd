@@ -5,5 +5,5 @@ go 1.27
 require (
 	github.com/pequin/dnum v0.0.0-20261223104938-367b5b3303c0
 	github.com/pequin/rscl v0.0.0-20261223101743-1473dfb8e6b3
-	github.com/pequin/wscl v0.0.0-20261221233654-456e8d4e1cba
+	github.com/pequin/wscl v0.0.0-20261224220709-59f4cf249661
 )
