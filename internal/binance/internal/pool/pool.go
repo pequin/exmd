@@ -112,10 +112,12 @@ type pool struct {
 	left    int  // how many have ever left
 	full    bool // no more may leave until one of them ends
 	queue   []*waiter
-	paused  time.Time // after 429
-	banned  time.Time // after 418
-	blocked time.Time // the request that holds the pool waits until then
-	last    Reply     // the last one with Used and Server, for windows yet to come
+	paused  time.Time     // after 429
+	banned  time.Time     // after 418
+	blocked time.Time     // the request that holds the pool waits until then
+	spared  time.Time     // the next of those that can wait may go from then on
+	freed   chan struct{} // closed when nobody holds the pool any more, or it opens; nil if nobody wants to know
+	last    Reply         // the last one with Used and Server, for windows yet to come
 }
 
 type waiter struct {
@@ -293,6 +295,7 @@ func (p *pool) leave() {
 	p.blocked = time.Time{}
 	if len(p.queue) == 0 {
 		p.busy = false
+		p.tell()
 		return
 	}
 	w := p.queue[0]
@@ -599,8 +602,88 @@ func (p *pool) limit(windows []Window) {
 		p.windows = append(p.windows, w)
 	}
 	p.open = true
+	p.tell()
 	p.mu.Unlock()
 	p.notify()
+}
+
+// spare waits until a request that can wait may be made: nobody else wants the
+// pool, and no more than share of the limit will be used. even spreads such
+// requests over the whole of a calendar window.
+func (p *pool) spare(ctx context.Context, cost Cost, share float64, even bool) error {
+	for {
+		wait, freed := p.hinders(cost, share, even)
+		if wait <= 0 {
+			return ctx.Err()
+		}
+		// What there is to wait for may change, so look again now and then.
+		timer := time.NewTimer(min(wait, time.Second))
+		select {
+		case <-timer.C:
+		case <-freed:
+		case <-ctx.Done():
+		}
+		timer.Stop()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+	}
+}
+
+// hinders returns how long to wait before looking again, or 0 if such a request
+// may be made now; then the next one has to wait for its turn. freed is closed
+// when it is worth looking earlier.
+func (p *pool) hinders(cost Cost, share float64, even bool) (wait time.Duration, freed <-chan struct{}) {
+	const unknown = time.Second
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.freed == nil {
+		p.freed = make(chan struct{})
+	}
+	now := time.Now()
+	stopped := max(p.banned.Sub(now), p.paused.Sub(now), p.spared.Sub(now))
+	switch {
+	case !p.open || p.busy:
+		return unknown, p.freed
+	case stopped > 0:
+		return stopped, p.freed
+	}
+	var pause time.Duration
+	earliest, _, timed := p.clock.Now()
+	for _, w := range p.windows {
+		n := cost.of(w.Kind)
+		if n == 0 {
+			continue
+		}
+		limit := max(n, int(float64(w.room(p.reserve))*share))
+		if w.Sliding {
+			w.slide(now)
+			wait = max(wait, w.frees(now, n, limit))
+			continue
+		}
+		if !timed {
+			return unknown, p.freed
+		}
+		w.roll(w.indexOf(earliest))
+		left, _ := p.clock.Until(stamp.Time((w.index + 1) * int64(w.Every)))
+		if w.used+n > limit {
+			wait = max(wait, left, 1)
+		} else if even {
+			pause = max(pause, left*time.Duration(n)/time.Duration(limit-w.used))
+		}
+	}
+	if wait == 0 {
+		p.spared = now.Add(pause)
+	}
+	return wait, p.freed
+}
+
+// tell wakes those who wait in spare. p.mu is held.
+func (p *pool) tell() {
+	if p.freed != nil {
+		close(p.freed)
+		p.freed = nil
+	}
 }
 
 func (p *pool) notify() {

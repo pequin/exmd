@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/pequin/exmd/internal/journal"
+	"github.com/pequin/exmd/internal/stamp"
 )
 
 // All as Call.Size asks for all symbols.
@@ -159,6 +160,44 @@ func (s *Set) Parallel(call Call) (name string, n int) {
 		return "", 1
 	}
 	return r.Pool, s.pools[r.Pool].parallel
+}
+
+// Spare waits until there is room for a call that can wait: nobody else waits for
+// the pool, and with this call no more than share of its limit is used. If even,
+// such calls are spread over the whole of a minute, or whatever the window is,
+// instead of using up the limit at its beginning; several who wait go one after
+// another.
+//
+// It takes nothing: make the call right after it, and only then choose what to
+// ask for. While the pool is closed, or the exchange has told us to wait, Spare
+// waits too. It fails only if ctx ends or the call is not known.
+func (s *Set) Spare(ctx context.Context, call Call, share float64, even bool) error {
+	s.mu.Lock()
+	charges, _, err := s.weights.charges(call)
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	for _, c := range charges {
+		if err := s.pools[c.Pool].spare(ctx, Cost{c.Weight, c.Raw, c.Connections}, share, even); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// Now returns the time of the exchange by the clock of the pool that a call
+// draws from: it is that late at least. The clock of this machine does not
+// matter. ok is false until the exchange has replied to a call of this pool.
+func (s *Set) Now(call Call) (now stamp.Time, ok bool) {
+	s.mu.Lock()
+	charges, _, err := s.weights.charges(call)
+	s.mu.Unlock()
+	if err != nil {
+		return 0, false
+	}
+	now, _, ok = s.pools[charges[0].Pool].clock.Now()
+	return now, ok
 }
 
 // Dial waits for the right to open a connection to a host. End the ticket with
