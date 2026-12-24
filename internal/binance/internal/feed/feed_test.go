@@ -304,8 +304,6 @@ type rig struct {
 	l    *logs
 	c    *conductor.Conductor
 	stop func()
-
-	overdue int // how many actions may take longer than the conductor waits
 }
 
 // numbered is the kind of the streams of the exchange.
@@ -356,7 +354,7 @@ func (r *rig) close() {
 		r.t.Errorf("Close takes %v", took)
 	}
 	time.Sleep(2 * lease)
-	if n := r.l.count(`msg="action overdue"`); n > r.overdue {
+	if n := r.l.count(`msg="action overdue"`); n > 0 {
 		r.t.Errorf("the conductor has waited in vain %d times", n)
 	}
 	for _, s := range r.sockets { // the dispatcher has gone
@@ -1170,7 +1168,6 @@ func TestTotalCut(t *testing.T) {
 		kind.PerSocket = 1
 		r := newRig(t, newExchange(t), kind, 10*time.Second)
 		defer r.close()
-		r.overdue = 10 // the conductor has let them through, and the limit has not
 		for i := range many {
 			r.Add(Stream{fmt.Sprintf("S%d", i), 0})
 		}
@@ -1228,7 +1225,11 @@ func TestPermit(t *testing.T) {
 	test(t, func(t *testing.T) {
 		c := conductor.New(slog.New(slog.DiscardHandler))
 		defer c.Close()
-		f := &Feed[event]{cfg: Config{Member: c.Join("test")}}
+		set, err := pool.Open(pool.Config{Weights: []byte(weights), Limits: []byte(limits), Log: slog.New(slog.DiscardHandler)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		f := &Feed[event]{cfg: Config{Host: "stream", Set: set, Member: c.Join("test")}}
 		x := &stream[event]{f: f}
 		x.copies.links = []*link[event]{{stream: x, live: true}}
 		s := &socket[event]{f: f}
@@ -1261,6 +1262,65 @@ func TestPermit(t *testing.T) {
 			t.Errorf("%d permits of 3000 were in time", given)
 		}
 	})
+}
+
+// TestPermitLater: a socket that can wait does not keep the conductor from others
+// while the limit of connections is used up. When its stream loses the other copy,
+// it waits no more.
+func TestPermitLater(t *testing.T) {
+	for _, rescue := range []bool{false, true} {
+		synctest.Test(t, func(t *testing.T) {
+			c := conductor.New(slog.New(slog.DiscardHandler))
+			defer c.Close()
+			set, err := pool.Open(pool.Config{Weights: []byte(weights), Limits: []byte(limits), Log: slog.New(slog.DiscardHandler)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			for range 270 {
+				ticket, err := set.Dial(t.Context(), "stream", nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				ticket.Done(pool.Reply{Status: 101})
+			}
+			m := c.Join("test")
+			x := &stream[event]{}
+			l := &link[event]{stream: x, live: true}
+			x.copies.links = []*link[event]{l}
+			s := &socket[event]{f: &Feed[event]{cfg: Config{Host: "stream", Set: set, Member: m}}, side: 1}
+			s.carries.Store(&[]*stream[event]{x})
+			begin, got := time.Now(), make(chan time.Duration, 8)
+			for range 4 { // as many as the conductor lets go together
+				go func() {
+					done, err := s.permit(t.Context(), false)
+					if err != nil {
+						t.Error(err)
+					}
+					got <- time.Since(begin)
+					done()
+				}()
+			}
+			time.Sleep(time.Minute)
+			var free atomic.Bool
+			m.Ask(conductor.Restore, func(done func()) { free.Store(true); done() })
+			time.Sleep(time.Second)
+			if !free.Load() {
+				t.Error("the conductor is not free for others")
+			}
+			want := 5 * time.Minute
+			if rescue {
+				x.copies.Lock()
+				l.live = false
+				x.copies.Unlock()
+				want = time.Since(begin)
+			}
+			for range 4 {
+				if d := <-got; d < want-time.Second || d > want+5*time.Second {
+					t.Errorf("rescue %v: let through after %v, want %v", rescue, d, want)
+				}
+			}
+		})
+	}
 }
 
 func TestNumber(t *testing.T) {

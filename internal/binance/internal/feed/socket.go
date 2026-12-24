@@ -194,12 +194,37 @@ func (s *socket[E]) answer(l *line[E], m *wire.Message) {
 }
 
 // permit waits until the socket may connect: at once if a stream of it has no
-// copy, else in the turn of the conductor. While it waits, the other copy may
-// break, and then there is no waiting any more.
+// copy, else until the limit of the exchange has room and then in the turn of the
+// conductor. While it waits, the other copy may break, and then there is no
+// waiting any more.
+//
+// The limit comes first because it may take minutes, and meanwhile the conductor
+// would let nobody else begin.
 func (s *socket[E]) permit(ctx context.Context, replacing bool) (func(), error) {
-	if s.granted.Load() || s.needed() {
-		return func() {}, nil
+	const look = 250 * time.Millisecond
+	set, host := s.f.cfg.Set, s.f.cfg.Host // both addresses have one limit
+	for {
+		if s.granted.Load() || s.needed() {
+			return func() {}, nil
+		}
+		if !set.Room(host) {
+			select {
+			case <-time.After(look):
+				continue
+			case <-ctx.Done():
+				return func() {}, ctx.Err()
+			}
+		}
+		done, err := s.turn(ctx, replacing)
+		if err != nil || set.Room(host) {
+			return done, err
+		}
+		done() // others have been faster
 	}
+}
+
+// turn waits for the turn of the conductor, or until the socket is needed.
+func (s *socket[E]) turn(ctx context.Context, replacing bool) (func(), error) {
 	const (
 		waiting = iota
 		granted

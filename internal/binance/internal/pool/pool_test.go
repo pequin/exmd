@@ -1375,3 +1375,30 @@ func TestLater(t *testing.T) {
 		})
 	})
 }
+
+// TestDialRoom: whether a connection that can wait would have to.
+func TestDialRoom(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := openSet(t, nil)
+		if s.Room("ws") {
+			t.Error("room before the limits are known")
+		}
+		begin(t, s, newModel(0, 0, weight1m))
+		limit := s.pools["handshake"].windows[0].Limit
+		for i := range limit {
+			want := i < limit-int(float64(limit)*kept)
+			if got := s.Room("ws"); got != want {
+				t.Fatalf("after %d connections of %d: %v", i, limit, got)
+			}
+			ticket, err := s.Dial(t.Context(), "ws", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ticket.Done(Reply{Status: 101})
+		}
+		time.Sleep(5 * time.Minute)
+		if !s.Room("ws") || !s.Room("nope") {
+			t.Error("no room in a new window, or on a host that is not known")
+		}
+	})
+}

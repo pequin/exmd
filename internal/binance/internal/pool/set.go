@@ -235,6 +235,21 @@ func (s *Set) Dial(ctx context.Context, host string, later func() bool) (*Ticket
 	return s.acquire(ctx, Call{Host: host, Name: dial}, later)
 }
 
+// Room reports whether a connection to a host that can wait, see Dial, would not
+// have to: nobody else waits, and the limit leaves room for it.
+func (s *Set) Room(host string) bool {
+	s.mu.Lock()
+	charges, _, err := s.weights.charges(Call{Host: host, Name: dial})
+	s.mu.Unlock()
+	if err != nil {
+		return true // Dial will tell
+	}
+	return !slices.ContainsFunc(charges, func(c charge) bool {
+		wait, _ := s.pools[c.Pool].hinders(Cost{c.Weight, c.Raw, c.Connections}, 1-kept, false)
+		return wait > 0
+	})
+}
+
 // Sending tells that the request goes out only now, because something had to be
 // done after Acquire, such as to connect. The clock is the better for it.
 func (t *Ticket) Sending() {

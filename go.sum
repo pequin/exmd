@@ -2,5 +2,5 @@ github.com/pequin/dnum v0.0.0-20261223104938-367b5b3303c0 h1:6oZLenx8BwM37Ee2IsC
 github.com/pequin/dnum v0.0.0-20261223104938-367b5b3303c0/go.mod h1:2MaYao18NGdlCg03P7RpWPOCwzDbhNdHzd0FIOcxXjY=
 github.com/pequin/rscl v0.0.0-20261223101743-1473dfb8e6b3 h1:0eulqr1DRA40xYkFyvIT7O0h+snFzW0V5GeAdQy1Y4g=
 github.com/pequin/rscl v0.0.0-20261223101743-1473dfb8e6b3/go.mod h1:PMeHoe2FREI3zEeObVeiOF2CgMSnDL5ZsBNxtEUylDI=
-github.com/pequin/wscl v0.0.0-20261224220709-59f4cf249661 h1:MCNFql6r3jAZehxVS1VNhpEZdCeOo/J6oiV4lWruvD0=
-github.com/pequin/wscl v0.0.0-20261224220709-59f4cf249661/go.mod h1:tPxSyBAwJXdrnHsoOcU/axTuaifXHC+lkzn4oLcBRHA=
+github.com/pequin/wscl v0.0.0-20261224230500-c85dc9634175 h1:+XFMuA0r5wm/YNy3RyvxMhrXFZ2zmxZ9wUWfKTMZjqc=
+github.com/pequin/wscl v0.0.0-20261224230500-c85dc9634175/go.mod h1:tPxSyBAwJXdrnHsoOcU/axTuaifXHC+lkzn4oLcBRHA=

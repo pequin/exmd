@@ -945,6 +945,7 @@ func TestClose(t *testing.T) {
 			time.Sleep(time.Second)
 			start := time.Now()
 			x.client.Close()
+			synctest.Wait() // the exchange has to notice, too
 			if connected && x.Last().Alive() {
 				t.Error("the connection is open after Close")
 			}
