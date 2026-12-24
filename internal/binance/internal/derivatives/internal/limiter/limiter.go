@@ -26,8 +26,8 @@
 //     exchange counts them apart, on every node or connection anew, and does
 //     not say what the limit is;
 //   - funding, data: requests that have a limit of their number in 5 minutes;
-//   - handshake: connections. The exchange documents no limit; this one is ours,
-//     the same as on Spot.
+//   - handshake: connections, to any host of streams. The exchange documents no
+//     limit; this one is ours, the same as on Spot.
 package limiter
 
 import (
@@ -39,12 +39,13 @@ import (
 
 // Hosts, as the files call them.
 const (
-	Linear        = "fapi"    // fapi.binance.com
-	Inverse       = "dapi"    // dapi.binance.com
-	Options       = "eapi"    // eapi.binance.com
-	LinearQuery   = "ws-fapi" // ws-fapi.binance.com
-	LinearStream  = "fstream" // fstream.binance.com, streams of options as well
-	InverseStream = "dstream" // dstream.binance.com
+	Linear        = "fapi"         // fapi.binance.com
+	Inverse       = "dapi"         // dapi.binance.com
+	Options       = "eapi"         // eapi.binance.com
+	LinearQuery   = "ws-fapi"      // ws-fapi.binance.com
+	LinearStream  = "fstream"      // fstream.binance.com, streams of options as well
+	InverseStream = "dstream"      // dstream.binance.com
+	OptionsStream = "fstream-info" // fstream.binance.info, the second address of the streams of options
 )
 
 var (

@@ -407,3 +407,119 @@ func FuzzReader(f *testing.F) {
 		}
 	})
 }
+
+func TestNames(t *testing.T) {
+	var r Reader
+	var got []string
+	r.Reset([]byte(`{"FX":{"a":1},"KR_EQUITY":{"a":2},"EQUITY":{"a":3},"x":4}`))
+	fields := Need("a")
+	for name := range r.Names() {
+		if name == "KR_EQUITY" {
+			continue // skipped
+		}
+		if name == "x" {
+			got = append(got, name)
+			break
+		}
+		for range r.Object(fields) {
+			got = append(got, name+string(r.Raw()))
+		}
+	}
+	if err := r.End(); err != nil || !slices.Equal(got, []string{"FX1", "EQUITY3", "x"}) {
+		t.Errorf("%q, %v", got, err)
+	}
+	for _, text := range []string{`[]`, `{"a":1`, `{"a"}`, `{"a":{"b":}}`} {
+		r.Reset([]byte(text))
+		for range r.Names() {
+		}
+		if r.End() == nil {
+			t.Errorf("%s: no error", text)
+		}
+	}
+}
+
+func TestMayDecimal(t *testing.T) {
+	for text, want := range map[string]string{`""`: "0", `"1.5"`: "1.5", `2`: "2"} {
+		var r Reader
+		r.Reset([]byte(text))
+		if d := r.MayDecimal(); d != decimal(t, want) || r.End() != nil {
+			t.Errorf("%s: %v, %v", text, d, r.End())
+		}
+	}
+	for _, text := range []string{`"x"`, `null`, `[]`, `" "`} {
+		var r Reader
+		r.Reset([]byte(text))
+		r.MayDecimal()
+		if r.End() == nil {
+			t.Errorf("%s: no error", text)
+		}
+	}
+	var r Reader
+	r.Reset([]byte(`""`))
+	if r.Decimal(); r.End() == nil {
+		t.Error("a number that must be there is empty")
+	}
+}
+
+func TestSteps(t *testing.T) {
+	for text, want := range map[string]string{
+		`[{"tickSize":"0.1","filterType":"PRICE_FILTER"},{"filterType":"MARKET_LOT_SIZE","stepSize":"0"},{"filterType":"LOT_SIZE","stepSize":"0.01"}]`: "",
+		`[{"filterType":"PRICE_FILTER","tickSize":"0.1"},{"filterType":"MARKET_LOT_SIZE","stepSize":"0.01"}]`:                                          "/LOT_SIZE",
+		`[{"filterType":"LOT_SIZE","stepSize":"0.01"}]`:                                              "/PRICE_FILTER",
+		`[{"filterType":"PRICE_FILTER","tickSize":"0"},{"filterType":"LOT_SIZE","stepSize":"0.01"}]`: "/PRICE_FILTER",
+		`[]`: "/PRICE_FILTER",
+	} {
+		var r Reader
+		r.Reset([]byte(text))
+		price, size := r.Steps()
+		err := r.End()
+		if want == "" {
+			if err != nil || price != decimal(t, "0.1") || size != decimal(t, "0.01") {
+				t.Errorf("%s: %v %v, %v", text, price, size, err)
+			}
+			continue
+		}
+		if e, ok := errors.AsType[*FormatError](err); !ok || !strings.HasSuffix(e.Path, want) {
+			t.Errorf("%s: %v, want %s", text, err, want)
+		}
+	}
+}
+
+func TestRounded(t *testing.T) {
+	for text, want := range map[string]string{
+		`"0.47000000000000003"`: "0.47", `"0.8999999999999999"`: "0.9", `"8277.210000000001"`: "8277.21", `"1364170.0"`: "1364170", `"0"`: "0",
+		`"1.2500000000000002E7"`: "12500000", `1.0E-4`: "0.0001", `"67108864.01"`: "67108864.01", `"-2.0000005"`: "-2.000001", `"0.0000004"`: "0",
+		`"18496198.5572618912188190869566"`: "18496198.557262", // more digits than a Decimal has
+	} {
+		var r Reader
+		r.Reset([]byte(text))
+		if d := r.Rounded(6); d != decimal(t, want) || r.End() != nil {
+			t.Errorf("%s: %v, %v; want %s", text, d, r.End(), want)
+		}
+	}
+	for _, text := range []string{`""`, `"x"`, `"NaN"`, `"Inf"`, `"1e400"`, `"1e30"`, `null`, `true`, `[]`} {
+		var r Reader
+		r.Reset([]byte(text))
+		r.Rounded(6)
+		if r.End() == nil {
+			t.Errorf("%s: no error", text)
+		}
+	}
+}
+
+func TestOneOf(t *testing.T) {
+	for text, want := range map[string]int{`"PUT"`: 0, `"CALL"`: 1} {
+		var r Reader
+		r.Reset([]byte(text))
+		if n := r.OneOf("PUT", "CALL"); n != want || r.End() != nil {
+			t.Errorf("%s: %d, %v", text, n, r.End())
+		}
+	}
+	for _, text := range []string{`"call"`, `""`, `1`, `null`} {
+		var r Reader
+		r.Reset([]byte(text))
+		if n := r.OneOf("PUT", "CALL"); n != 0 || r.End() == nil {
+			t.Errorf("%s: %d, no error", text, n)
+		}
+	}
+}

@@ -20,8 +20,10 @@ package rest
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"slices"
+	"strconv"
 	"sync"
 	"time"
 
@@ -46,8 +48,14 @@ const (
 	timeout = 5 * time.Second
 )
 
-// ErrClosed: the Client has been closed.
-var ErrClosed = errors.New("rest: closed")
+var (
+	// ErrClosed: the Client has been closed.
+	ErrClosed = errors.New("rest: closed")
+
+	// ErrArgument: the exchange would refuse such a request, so it has not been
+	// sent. A refusal has its weight, too.
+	ErrArgument = errors.New("rest: wrong argument")
+)
 
 // TransportError: there is no reply. The connection could not be opened, broke,
 // or was silent for too long, and so did the second one.
@@ -150,6 +158,56 @@ func (c *Client) Get(ctx context.Context, req Request) (*rscl.Response, error) {
 		failed = err
 	}
 	return nil, failed
+}
+
+// Read makes a request, as Get does, and reads the reply with read. That must
+// not keep parts of the message: they are valid only until it returns.
+//
+// Besides the errors of Get there is *wire.FormatError: the reply is not what
+// read expects. That is written to the log.
+func (c *Client) Read[T any](ctx context.Context, req Request, read func(r *wire.Reader) T) (T, error) {
+	var none T
+	resp, err := c.Get(ctx, req)
+	if err != nil {
+		return none, err
+	}
+	defer resp.Release()
+	var r wire.Reader
+	r.Reset(resp.Body)
+	v := read(&r)
+	if err := r.End(); err != nil {
+		c.log.Error(journal.BadFormat, journal.Call, c.call(req), journal.Err, err, journal.Text, string(resp.Body[:min(len(resp.Body), 500)]))
+		return none, err
+	}
+	return v, nil
+}
+
+// List is Read for a reply that is an array; read reads an element of it.
+func (c *Client) List[T any](ctx context.Context, req Request, read func(r *wire.Reader) T) ([]T, error) {
+	return c.Read(ctx, req, func(r *wire.Reader) []T {
+		var all []T
+		for range r.Array() {
+			all = append(all, read(r))
+		}
+		return all
+	})
+}
+
+// Named is a query that begins with a symbol or a pair. It must be there.
+func Named(name, value string) (*rscl.Query, error) {
+	if value == "" {
+		return nil, fmt.Errorf("%w: no %s", ErrArgument, name)
+	}
+	return new(rscl.Query).Set(name, value), nil
+}
+
+// Limit adds how many records to return, from 1 to most.
+func Limit(q *rscl.Query, limit, most int) error {
+	if limit < 1 || limit > most {
+		return fmt.Errorf("%w: limit %d, may be from 1 to %d", ErrArgument, limit, most)
+	}
+	q.Set("limit", strconv.Itoa(limit))
+	return nil
 }
 
 // place returns where a request waits for its turn to take a connection.

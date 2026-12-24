@@ -19,6 +19,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -126,12 +127,12 @@ func TestWeights(t *testing.T) {
 			{"fapi dapi", "ticker/24hr", 1, "request", 1}, {"fapi dapi", "ticker/24hr", pool.All, "request", 40}, {"fapi dapi", "ticker/price", 1, "request", 1}, {"fapi dapi", "ticker/price", pool.All, "request", 2},
 			{"fapi dapi", "ticker/bookTicker", 1, "ticker", 2}, {"fapi dapi", "ticker/bookTicker", pool.All, "ticker", 5}, {"fapi", "v2/ticker/price", pool.All, "ticker", 2},
 			{"fapi", "fundingRate", 0, "funding", 1}, {"fapi", "fundingInfo", 0, "funding", 1}, {"dapi", "fundingRate", 0, "request", 1},
-			{"fapi dapi", "futures/data/openInterestHist", 0, "data", 1}, {"fapi dapi", "futures/data/basis", 0, "data", 1},
-			{"fapi", "indexInfo", 0, "request", 10}, {"fapi", "assetIndex", 0, "request", 10}, {"fapi", "insuranceBalance", 0, "request", 40}, {"fapi", "rpiDepth", 0, "request", 20},
+			{"fapi dapi", "futures/data/openInterestHist", 0, "data", 1}, {"fapi dapi", "futures/data/basis", 0, "data", 1}, {"fapi dapi", "futures/data/delivery-price", 0, "data", 1},
+			{"fapi", "indexInfo", 0, "request", 10}, {"fapi", "assetIndex", 0, "request", 10}, {"fapi", "insuranceBalance", 0, "request", 40}, {"fapi", "rpiDepth", 0, "request", 20}, {"fapi", "symbolAdlRisk", 0, "request", 1}, {"fapi", "tradingSchedule", 0, "request", 5},
 			{"eapi", "exchangeInfo", 0, "options", 1}, {"eapi", "klines", 0, "options", 1}, {"eapi", "index", 0, "options", 1}, {"eapi", "depth", 50, "options", 2}, {"eapi", "depth", 100, "options", 5}, {"eapi", "depth", 1000, "options", 20},
 			{"eapi", "trades", 0, "options", 5}, {"eapi", "mark", 0, "options", 5}, {"eapi", "blockTrades", 0, "options", 5}, {"eapi", "exerciseHistory", 0, "options", 3}, {"eapi", "openInterest", 0, "options", 0}, {"eapi", "ticker", 1, "options", 1}, {"eapi", "ticker", pool.All, "options", 40},
 			{"ws-fapi", "depth", 50, "query", 2}, {"ws-fapi", "depth", 1000, "query", 20}, {"ws-fapi", "ticker.price", 1, "query_ticker", 1}, {"ws-fapi", "ticker.price", pool.All, "query_ticker", 2}, {"ws-fapi", "ticker.book", 1, "query_ticker", 2}, {"ws-fapi", "ticker.book", pool.All, "query_ticker", 5},
-			{"fstream dstream", "dial", 0, "handshake", 1},
+			{"fstream dstream fstream-info", "dial", 0, "handshake", 1},
 		} {
 			for host := range strings.FieldsSeq(c.hosts) {
 				got, err := v.do(t, host, c.name, c.size, pool.Reply{})
@@ -187,6 +188,50 @@ func TestLowest(t *testing.T) {
 	})
 }
 
+// TestShared: either of the futures opens the pool that they share, and the
+// other one, which does it later, does not make it forget what has been used.
+func TestShared(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		v := open(t)
+		for _, c := range []string{"fundingInfo", "futures/data/openInterestHist"} {
+			if _, err := v.do(t, Linear, c, 0, pool.Reply{}); err != nil {
+				t.Errorf("%s before any limits: %v", c, err)
+			}
+		}
+		if _, err := v.do(t, Linear, "openInterest", 0, pool.Reply{}); err != pool.ErrClosed {
+			t.Errorf("closed: %v", err)
+		}
+		if _, err := v.do(t, Inverse, "exchangeInfo", 0, pool.Reply{}); err != nil {
+			t.Fatal(err)
+		}
+		if err := v.SetLimits(Inverse, []pool.Window{weight(2400)}); err != nil {
+			t.Fatal(err)
+		}
+		// COIN-M alone has opened the pool, for both.
+		begin := time.Now()
+		for i := range 59 {
+			if _, err := v.do(t, Linear, "insuranceBalance", 0, pool.Reply{}); err != nil {
+				t.Fatal(i, err)
+			}
+		}
+		var wg sync.WaitGroup
+		for range 20 {
+			wg.Go(func() { v.SetLimits(Linear, []pool.Window{weight(2400)}) })
+			wg.Go(func() { v.SetLimits(Inverse, []pool.Window{weight(2400)}) })
+		}
+		wg.Wait()
+		if took := time.Since(begin); took != 0 {
+			t.Errorf("waited %v before the limit", took)
+		}
+		if _, err := v.do(t, Linear, "insuranceBalance", 0, pool.Reply{}); err != nil {
+			t.Fatal(err)
+		}
+		if took := time.Since(begin); took < 50*time.Second {
+			t.Errorf("the used weight is forgotten: waited %v", took)
+		}
+	})
+}
+
 func TestSockets(t *testing.T) {
 	v := open(t)
 	for _, host := range []string{Linear, Inverse, Options} {
@@ -194,7 +239,7 @@ func TestSockets(t *testing.T) {
 			t.Errorf("a socket of %s", host)
 		}
 	}
-	for host, streams := range map[string]int{LinearQuery: 0, LinearStream: 1024, InverseStream: 1024} {
+	for host, streams := range map[string]int{LinearQuery: 0, LinearStream: 1024, InverseStream: 1024, OptionsStream: 1024} {
 		if s := v.Socket(host); s.Streams != streams || s.Lifetime != 24*time.Hour {
 			t.Errorf("%s: %+v", host, s)
 		}

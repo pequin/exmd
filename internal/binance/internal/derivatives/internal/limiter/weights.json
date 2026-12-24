@@ -24,7 +24,10 @@
     "assetIndex": {"pool": "request", "weight": 10},
     "insuranceBalance": {"pool": "request", "weight": 40},
     "rpiDepth": {"pool": "request", "weight": 20},
+    "symbolAdlRisk": {"pool": "request", "weight": 1},
+    "tradingSchedule": {"pool": "request", "weight": 5},
     "futures/data/openInterestHist": {"pool": "data"},
+    "futures/data/delivery-price": {"pool": "data"},
     "futures/data/topLongShortPositionRatio": {"pool": "data"},
     "futures/data/topLongShortAccountRatio": {"pool": "data"},
     "futures/data/globalLongShortAccountRatio": {"pool": "data"},
@@ -51,6 +54,7 @@
     "ticker/bookTicker": {"pool": "ticker", "tiers": [[1, 2]], "all": 5},
     "fundingRate": {"pool": "request", "weight": 1},
     "futures/data/openInterestHist": {"pool": "data"},
+    "futures/data/delivery-price": {"pool": "data"},
     "futures/data/topLongShortPositionRatio": {"pool": "data"},
     "futures/data/topLongShortAccountRatio": {"pool": "data"},
     "futures/data/globalLongShortAccountRatio": {"pool": "data"},
@@ -83,6 +87,9 @@
     "dial": {"charges": [{"pool": "handshake", "connections": 1}]}
   },
   "dstream": {
+    "dial": {"charges": [{"pool": "handshake", "connections": 1}]}
+  },
+  "fstream-info": {
     "dial": {"charges": [{"pool": "handshake", "connections": 1}]}
   }
 }

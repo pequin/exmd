@@ -285,6 +285,32 @@ func (r *Reader) array(yield func(int) bool) {
 	}
 }
 
+// Names goes over all fields of an object, whatever they are called: where the
+// names are data, such as symbols. As in Object, the body of the loop reads the
+// value or leaves it to be skipped.
+func (r *Reader) Names() iter.Seq[string] {
+	return func(yield func(string) bool) {
+		if !r.enter(jsontext.KindBeginObject) {
+			return
+		}
+		left := false
+		for r.err == nil && r.dec.PeekKind() != jsontext.KindEndObject {
+			name, ok := r.name()
+			if !ok {
+				return
+			}
+			r.ready = true
+			if !left {
+				left = !yield(string(name))
+			}
+			r.skip()
+		}
+		if r.err == nil {
+			r.token()
+		}
+	}
+}
+
 // name reads the name of a field.
 func (r *Reader) name() ([]byte, bool) {
 	v, ok := r.next()
@@ -319,6 +345,21 @@ func (r *Reader) Text() []byte {
 	return unquote(v)
 }
 
+// OneOf reads a string that is one of names and returns which. Any other is an
+// error: it must not be taken for one of them.
+func (r *Reader) OneOf(names ...string) int {
+	v := r.Text()
+	if r.err != nil {
+		return 0
+	}
+	i := slices.Index(names, string(v))
+	if i < 0 {
+		r.fail(fmt.Errorf("%q is none of %q", v, names))
+		return 0
+	}
+	return i
+}
+
 // number reads a number, in quotes or without: Binance sends both.
 func (r *Reader) number() ([]byte, bool) {
 	v, ok := r.value()
@@ -331,6 +372,33 @@ func (r *Reader) number() ([]byte, bool) {
 // Decimal reads a number exactly.
 func (r *Reader) Decimal() dnum.Decimal {
 	v, ok := r.number()
+	return r.decimal(v, ok)
+}
+
+// MayDecimal is Decimal for a number that the exchange leaves empty, "", if it
+// has none. Then it is 0.
+func (r *Reader) MayDecimal() dnum.Decimal {
+	v, ok := r.number()
+	return r.decimal(v, ok && len(v) > 0)
+}
+
+// Rounded reads a number that the exchange has added up in binary, such as
+// 0.47000000000000003, and rounds it to so many decimal places. It may be
+// written as 1.25E7.
+func (r *Reader) Rounded(places int) dnum.Decimal {
+	v, ok := r.number()
+	if !ok {
+		return dnum.Decimal{}
+	}
+	f, err := strconv.ParseFloat(string(v), 64)
+	if err != nil {
+		r.fail(errKind)
+		return dnum.Decimal{}
+	}
+	return r.decimal(strconv.AppendFloat(nil, f, 'f', places, 64), true)
+}
+
+func (r *Reader) decimal(v []byte, ok bool) dnum.Decimal {
 	if !ok {
 		return dnum.Decimal{}
 	}
@@ -425,4 +493,47 @@ func (r *Reader) Levels(dst []market.Level) []market.Level {
 		dst = append(dst, level)
 	}
 	return dst
+}
+
+// Texts reads an array of strings.
+func (r *Reader) Texts() (all []string) {
+	for range r.Array() {
+		all = append(all, string(r.Text()))
+	}
+	return all
+}
+
+var filterFields = Need("filterType").May("tickSize", "stepSize")
+
+// Steps reads the array filters of a symbol in exchangeInfo and finds there of
+// what prices and sizes are multiples. Both must be there.
+func (r *Reader) Steps() (price, size dnum.Decimal) {
+	at := r.dec.StackPointer()
+	for range r.Array() {
+		var kind string
+		var tick, step dnum.Decimal
+		for name := range r.Object(filterFields) {
+			switch name {
+			case "filterType":
+				kind = string(r.Text())
+			case "tickSize":
+				tick = r.Decimal()
+			case "stepSize":
+				step = r.Decimal()
+			}
+		}
+		switch kind {
+		case "PRICE_FILTER":
+			price = tick
+		case "LOT_SIZE": // there is a MARKET_LOT_SIZE too
+			size = step
+		}
+	}
+	switch {
+	case price.Sign() <= 0:
+		r.failAt(at.AppendToken("PRICE_FILTER"), errMissing)
+	case size.Sign() <= 0:
+		r.failAt(at.AppendToken("LOT_SIZE"), errMissing)
+	}
+	return price, size
 }
