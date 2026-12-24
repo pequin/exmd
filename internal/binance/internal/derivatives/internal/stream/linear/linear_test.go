@@ -139,7 +139,7 @@ func TestRead(t *testing.T) {
 	feedtest.Check(t, sessions, "tradingSession", "", all["tradingSession"][1], market.Session{
 		Market: "TW_EQUITY", State: "NO_TRADING", Begin: ms(1798003500000), End: ms(1798074000000), Event: ms(1798046455290),
 	}, feed.Order{First: 1798046455290 * futures.Milli, Last: 1798046455290 * futures.Milli, Lane: "TW_EQUITY"})
-	feedtest.Check(t, futures.Contracts, "!contractInfo", "", all["!contractInfo"][0], market.Contract{
+	feedtest.Check(t, futures.Contracts("!contractInfo"), "!contractInfo", "", all["!contractInfo"][0], market.Contract{
 		Symbol: "IOTAUSDT", Event: ms(1669356423908),
 	}, feed.Order{First: 1669356423908 * futures.Milli, Last: 1669356423908 * futures.Milli, Lane: "IOTAUSDT"})
 }
@@ -220,7 +220,7 @@ func TestMissing(t *testing.T) {
 	feedtest.Missing(t, indexPrices, all["!indexPrice@arr"][0], "E", "s", "p")
 	feedtest.Missing(t, assets, all["!assetIndex@arr"][0], "E", "s", "i", "B", "A", "Q", "G")
 	feedtest.Missing(t, sessions, all["tradingSession"][0], "e", "E", "t", "T", "S")
-	feedtest.Missing(t, futures.Contracts, all["!contractInfo"][0], "E", "s")
+	feedtest.Missing(t, futures.Contracts("!contractInfo"), all["!contractInfo"][0], "E", "s")
 }
 
 func TestNoAllocations(t *testing.T) {

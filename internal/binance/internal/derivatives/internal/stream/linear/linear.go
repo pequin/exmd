@@ -373,5 +373,5 @@ func readSession(r *wire.Reader, _ string, s *market.Session) {
 // COIN-M too: it is time to ask REST for exchangeInfo. A Gap means the same; the
 // first one comes at the beginning.
 func Contracts(cfg Config, emit func(c *market.Contract), gap func(g market.Gap)) *feed.Feed[market.Contract] {
-	return whole(cfg, futures.Contracts, emit, gap)
+	return whole(cfg, futures.Contracts("!contractInfo"), emit, gap)
 }

@@ -164,7 +164,7 @@ func Tickers(cfg Config, emit func(t *market.Ticker)) *feed.Feed[market.Ticker] 
 // first one comes at the beginning. It is a stream of the whole market and needs
 // no Add.
 func Contracts(cfg Config, emit func(c *market.Contract), gap func(g market.Gap)) *feed.Feed[market.Contract] {
-	f := open(cfg, common, futures.Contracts, emit, gap)
+	f := open(cfg, common, futures.Contracts("!contractInfo"), emit, gap)
 	f.Add(feed.Stream{})
 	return f
 }

@@ -14,7 +14,7 @@
 
 // Package futures is what the streams of USDⓈ-M and COIN-M futures have in
 // common: how their events are read. Which streams a market has and where they
-// come from, tell packages linear and inverse.
+// come from, tell packages linear and inverse. Package options uses what it can.
 package futures
 
 import (
@@ -34,8 +34,8 @@ func One(n int64) feed.Order { return feed.Order{First: n, Last: n} }
 // the other.
 const Milli = 1_000_000
 
-// taker tells who took liquidity from whether the buyer was in the book before.
-func taker(buyerMaker bool) market.Side {
+// Taker tells who took liquidity from whether the buyer was in the book before.
+func Taker(buyerMaker bool) market.Side {
 	if buyerMaker {
 		return market.Sell
 	}
@@ -83,7 +83,7 @@ func readTrade(r *wire.Reader, symbol string, t *market.Trade, log *slog.Logger)
 				log.Warn(journal.Unfamiliar, journal.Stream, "@trade", journal.Code, string(x), "symbol", symbol, "id", t.ID)
 			}
 		case "m":
-			t.Taker = taker(r.Bool())
+			t.Taker = Taker(r.Bool())
 		}
 	}
 	if t.Kind == market.None && t.Size.Sign() != 0 { // it has never been so
@@ -126,7 +126,7 @@ func readAggTrade(r *wire.Reader, symbol string, t *market.AggTrade, fields *wir
 		case "T":
 			t.Time = r.Milli()
 		case "m":
-			t.Taker = taker(r.Bool())
+			t.Taker = Taker(r.Bool())
 		}
 	}
 	if !retail {
@@ -169,16 +169,36 @@ func readDiff(r *wire.Reader, symbol string, d *market.Diff) {
 
 // Quotes is @bookTicker.
 var Quotes = feed.Kind[market.Quote]{
-	Suffix: "@bookTicker", Read: readQuote, Key: feed.Number("u", 1), PerSocket: 50, Newest: true,
+	Suffix: "@bookTicker", Key: feed.Number("u", 1), PerSocket: 50, Newest: true,
+	Read:  func(r *wire.Reader, symbol string, q *market.Quote) { readQuote(r, symbol, q, quoteFields) },
 	Order: func(q *market.Quote) feed.Order { return One(q.ID) },
 }
 
-var quoteFields = wire.Need("u", "b", "B", "a", "A", "T", "E")
+// AllQuotes is a stream with the quotes of all symbols. The numbers grow for
+// every symbol by itself.
+func AllQuotes(name string) feed.Kind[market.Quote] {
+	return feed.Kind[market.Quote]{
+		Suffix: name, PerSocket: 1, Newest: true,
+		Read: func(r *wire.Reader, _ string, q *market.Quote) { readQuote(r, "", q, allQuotesFields) },
+		Order: func(q *market.Quote) feed.Order {
+			o := One(q.ID)
+			o.Lane = q.Symbol
+			return o
+		},
+	}
+}
 
-func readQuote(r *wire.Reader, symbol string, q *market.Quote) {
+var (
+	quoteFields     = wire.Need("u", "b", "B", "a", "A", "T", "E")
+	allQuotesFields = wire.Need("u", "s", "b", "B", "a", "A", "T", "E")
+)
+
+func readQuote(r *wire.Reader, symbol string, q *market.Quote, fields *wire.Fields) {
 	*q = market.Quote{Symbol: symbol}
-	for name := range r.Object(quoteFields) {
+	for name := range r.Object(fields) {
 		switch name {
+		case "s":
+			q.Symbol = string(r.Text())
 		case "u":
 			q.ID = r.Int()
 		case "b":
@@ -315,14 +335,17 @@ func ReadIndex(r *wire.Reader, x *market.Index) {
 	}
 }
 
-// Contracts is !contractInfo: several may change at the same time.
-var Contracts = feed.Kind[market.Contract]{
-	Suffix: "!contractInfo", Read: readContract, PerSocket: 1, Newest: true, Silent: true,
-	Order: func(c *market.Contract) feed.Order {
-		o := One(int64(c.Event))
-		o.Lane = c.Symbol
-		return o
-	},
+// Contracts is !contractInfo, or another stream like it: several may change at
+// the same time.
+func Contracts(name string) feed.Kind[market.Contract] {
+	return feed.Kind[market.Contract]{
+		Suffix: name, Read: readContract, PerSocket: 1, Newest: true, Silent: true,
+		Order: func(c *market.Contract) feed.Order {
+			o := One(int64(c.Event))
+			o.Lane = c.Symbol
+			return o
+		},
+	}
 }
 
 var contractFields = wire.Need("E", "s")
