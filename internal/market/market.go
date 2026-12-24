@@ -313,7 +313,7 @@ type Funding struct {
 	Symbol string
 	Rate   dnum.Decimal
 	Mark   dnum.Decimal // the mark price by which it was counted; 0: the exchange has not kept it, as before November 2023
-	Type   string       // as the exchange calls it: "Regular"
+	Type   string       // as the exchange calls it: "Regular"; "Special" is one more in the same hour, of contracts about shares
 	Time   stamp.Time
 }
 
