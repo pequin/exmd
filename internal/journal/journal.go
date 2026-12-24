@@ -67,6 +67,8 @@ const (
 	Resent     = "subscribed again"  // WARN: the exchange had lost a subscription
 	Restarted  = "numbers restarted" // WARN: the exchange has started to number the events of a stream anew
 	Split      = "socket split"      // WARN: a connection has shown that it can carry only so many streams
+	Polled     = "polled"            // INFO: what a queue of requests has done in an hour
+	Missing    = "data missing"      // WARN: the exchange has not told in time what it should have
 	Request    = "request"           // DEBUG: every request
 )
 
