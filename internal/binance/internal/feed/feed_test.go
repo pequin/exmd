@@ -1543,7 +1543,7 @@ func BenchmarkMessage(b *testing.B) {
 			s := &socket[event]{f: f, lines: map[*session.Conn]*line[event]{}}
 			c := &session.Conn{}
 			l := &line[event]{socket: s, conn: c}
-			k := &link[event]{stream: x, place: &place[event]{}, pace: &pace{}, top: none}
+			k := &link[event]{stream: x, place: &place[event]{}, pace: &pace{}}
 			x.attach(k)
 			l.table.Store(&map[string]*link[event]{"a@test": k})
 			s.lines[c] = l

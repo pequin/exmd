@@ -80,7 +80,7 @@ func Check[E any](t *testing.T, kind feed.Kind[E], stream, symbol, text string, 
 	if text == "" {
 		t.Fatalf("no sample of %s", stream)
 	}
-	if name := strings.ToLower(symbol) + kind.Suffix; name != stream {
+	if name := kind.StreamOf(symbol); name != stream {
 		t.Errorf("the stream is called %s, not %s", stream, name)
 	}
 	var r wire.Reader

@@ -30,16 +30,17 @@ import (
 	"github.com/pequin/exmd/internal/market"
 )
 
-// event is what the streams of the tests bring: {"U":1,"u":3,"p":0}.
+// event is what the streams of the tests bring: {"U":1,"u":3,"p":0}, and "l" if
+// it has a lane.
 type event struct {
 	symbol string
 	order  Order
 }
 
-var eventFields = wire.Need("U", "u", "p")
+var eventFields = wire.Need("U", "u", "p").May("l")
 
 func readEvent(r *wire.Reader, symbol string, e *event) {
-	e.symbol = symbol
+	*e = event{symbol: symbol}
 	for name := range r.Object(eventFields) {
 		switch name {
 		case "U":
@@ -48,11 +49,18 @@ func readEvent(r *wire.Reader, symbol string, e *event) {
 			e.order.Last = r.Int()
 		case "p":
 			e.order.Prev = r.Int()
+		case "l":
+			e.order.Lane = string(r.Text())
 		}
 	}
 }
 
-func text(o Order) string { return fmt.Sprintf(`{"U":%d,"u":%d,"p":%d}`, o.First, o.Last, o.Prev) }
+func text(o Order) string {
+	if o.Lane != "" {
+		return fmt.Sprintf(`{"U":%d,"u":%d,"p":%d,"l":%q}`, o.First, o.Last, o.Prev, o.Lane)
+	}
+	return fmt.Sprintf(`{"U":%d,"u":%d,"p":%d}`, o.First, o.Last, o.Prev)
+}
 
 var testKind = Kind[event]{Suffix: "@test", Read: readEvent, Order: func(e *event) Order { return e.order }, Apart: 1, PerSocket: 100}
 
@@ -92,7 +100,7 @@ func newJoint(t *testing.T, kind Kind[event]) *joint {
 		defer j.mu.Unlock()
 		j.gaps = append(j.gaps, g)
 	}
-	j.x = &stream[event]{f: j.f, symbol: "BTCUSDT", name: "btcusdt@test"}
+	j.x = &stream[event]{f: j.f, symbol: "BTCUSDT", name: "btcusdt@test", lane: lane[event]{symbol: "BTCUSDT"}}
 	j.x.last.Store(none)
 	j.x.renew()
 	return j
@@ -100,7 +108,7 @@ func newJoint(t *testing.T, kind Kind[event]) *joint {
 
 func (j *joint) copy() (*link[event], *pace) {
 	p := &pace{}
-	l := &link[event]{stream: j.x, pace: p, top: none}
+	l := &link[event]{stream: j.x, pace: p}
 	j.x.attach(l)
 	return l, p
 }
@@ -126,7 +134,9 @@ func (j *joint) see(what string, got []int64, gaps ...market.Gap) {
 		last = append(last, o.Last)
 	}
 	for i := range gaps {
-		gaps[i].Symbol = "BTCUSDT"
+		if gaps[i].Symbol == "" {
+			gaps[i].Symbol = "BTCUSDT"
+		}
 	}
 	if !slices.Equal(last, got) || !slices.Equal(j.gaps, gaps) {
 		j.t.Errorf("%s: %v with gaps %v, want %v with %v", what, last, j.gaps, got, gaps)
@@ -255,6 +265,8 @@ func TestMerge(t *testing.T) {
 		j.take(a, one(300))
 		j.see("no waiting", []int64{100, 210, 300})
 	})
+	silent := testKind
+	silent.Silent = true
 	lane := func(name string, n int64) Order { return Order{First: n, Last: n, Lane: name} }
 	run("lanes", newest, func(t *testing.T, j *joint) {
 		a, _ := j.copy()
@@ -279,6 +291,71 @@ func TestMerge(t *testing.T) {
 		j.take(a, lane("x", 50))
 		j.see("the past is forgotten", []int64{50})
 	})
+	run("lanes that count", testKind, func(t *testing.T, j *joint) {
+		a, at := j.copy()
+		b, bt := j.copy()
+		j.take(a, lane("x", 10))
+		j.take(a, lane("y", 500))
+		j.take(b, lane("y", 500))
+		j.take(b, lane("x", 10))
+		j.take(b, lane("x", 11))
+		j.see("every one by itself", []int64{10, 500, 11})
+		j.take(a, lane("x", 13)) // b may bring 12
+		j.take(a, lane("y", 501))
+		j.take(a, lane("y", 503))
+		j.see("one does not wait for the other", []int64{501})
+		j.take(b, lane("x", 12))
+		j.see("one is whole", []int64{12, 13})
+		at.settle(time.Now().Add(time.Second))
+		bt.settle(time.Now().Add(time.Second))
+		time.Sleep(2 * look)
+		j.see("the other is not", []int64{503}, market.Gap{Symbol: "y", After: 501, Next: 503})
+		time.Sleep(time.Second) // it is not known any more what they have brought
+		j.take(b, lane("y", 505))
+		j.see("one may fill it", nil)
+		j.take(a, lane("y", 505))
+		time.Sleep(look)
+		j.see("both have passed it", []int64{505}, market.Gap{Symbol: "y", After: 503, Next: 505})
+		for i := range 2 * idle / time.Second { // y goes on, x is quiet
+			time.Sleep(time.Second)
+			j.take(a, lane("y", 506+int64(i)))
+		}
+		j.got = nil
+		for i := range int64(proof) {
+			j.take(a, lane("x", 1+i))
+		}
+		j.see("x starts anew", []int64{proof}, market.Gap{Symbol: "x", After: 13, Next: proof})
+		j.take(a, lane("z", 7))
+		j.see("a new one", []int64{7})
+		for i := range int64(2 * proof) {
+			j.take(b, lane("y", 510+i)) // b is late, and y has just had a newer one
+		}
+		j.see("repeats", nil)
+	})
+	run("silent lanes", silent, func(t *testing.T, j *joint) {
+		a, _ := j.copy()
+		j.x.confirm(a)
+		j.take(a, lane("x", 10))
+		j.x.detach(a)
+		a, _ = j.copy()
+		j.x.confirm(a)
+		j.see("no number stands for all", []int64{10}, market.Gap{After: none}, market.Gap{After: none})
+		j.take(a, lane("x", 12))
+		time.Sleep(patience)
+		j.see("the one that has a hole", []int64{12}, market.Gap{Symbol: "x", After: 10, Next: 12})
+	})
+	silent.Newest = true // the numbers are times, so that of any lane tells since when
+	run("silent lanes of times", silent, func(t *testing.T, j *joint) {
+		a, _ := j.copy()
+		j.x.confirm(a)
+		j.take(a, lane("x", 10))
+		j.take(a, lane("y", 12))
+		j.x.detach(a)
+		a, _ = j.copy()
+		j.x.confirm(a)
+		j.see("since the last one", []int64{10, 12}, market.Gap{After: none}, market.Gap{After: 12})
+	})
+	silent.Newest = false
 	run("void", testKind, func(t *testing.T, j *joint) {
 		a, _ := j.copy()
 		b, _ := j.copy()
@@ -299,6 +376,12 @@ func TestMerge(t *testing.T) {
 		if n := j.f.events.Load(); n != 5 {
 			t.Errorf("%d events", n)
 		}
+		time.Sleep(2 * idle)
+		for range 2 * proof {
+			j.take(a, void(0))
+		}
+		j.take(a, one(10))
+		j.see("no new beginning", []int64{10})
 	})
 	run("numbers start anew", testKind, func(t *testing.T, j *joint) {
 		a, at := j.copy()
@@ -331,8 +414,6 @@ func TestMerge(t *testing.T) {
 		}
 		j.see("no gap", []int64{1000, 120, 130})
 	})
-	silent := testKind
-	silent.Silent = true
 	run("silent", silent, func(t *testing.T, j *joint) {
 		a, _ := j.copy()
 		b, _ := j.copy()
@@ -461,7 +542,11 @@ func mergeModel(t *testing.T, seed uint64, held, breaks, told *atomic.Int64) {
 	}
 	j := newJoint(t, testKind)
 	j.f.gap = func(g market.Gap) { // in order with the events
-		j.got = append(j.got, Order{Last: g.Next - 1, Prev: -1 - g.After})
+		o := Order{Last: g.Next - 1, Prev: -1 - g.After}
+		if g.Symbol != "BTCUSDT" {
+			o.Lane = g.Symbol
+		}
+		j.got = append(j.got, o)
 	}
 	var copies []*copy
 	open := func() {
@@ -473,21 +558,30 @@ func mergeModel(t *testing.T, seed uint64, held, breaks, told *atomic.Int64) {
 		open()
 	}
 	quiet, byPrev := r.IntN(4) == 0, r.IntN(2) == 0
-	came := map[int64]bool{}
-	id := int64(1000)
+	names := []string{""}
+	if r.IntN(3) == 0 {
+		names = []string{"x", "y", "z"}
+	}
+	came := map[Order]bool{}
+	ids := map[string]int64{}
+	for i, name := range names {
+		ids[name] = int64(1000 * (i + 1))
+	}
 	for step := range 1500 {
 		time.Sleep(10 * time.Millisecond)
 		now := time.Now()
 		if p := 3; !quiet && r.IntN(p) == 0 || quiet && r.IntN(300) == 0 {
+			name := names[r.IntN(len(names))]
+			id := ids[name]
 			first := id + 1
 			if byPrev {
 				first += r.Int64N(5)
 			}
-			o := Order{First: first, Last: first + r.Int64N(3)}
+			o := Order{First: first, Last: first + r.Int64N(3), Lane: name}
 			if byPrev {
 				o.Prev = id
 			}
-			id = o.Last
+			ids[name] = o.Last
 			for _, c := range copies {
 				at := now.Add(c.skew + c.delay + r.N(20*time.Millisecond))
 				if at.Before(c.arrives) {
@@ -513,7 +607,7 @@ func mergeModel(t *testing.T, seed uint64, held, breaks, told *atomic.Int64) {
 				m := c.queue[0]
 				c.queue = c.queue[1:]
 				if m.ping.IsZero() {
-					came[m.order.Last] = true
+					came[m.order] = true
 					j.take(c.l, m.order)
 				} else {
 					c.p.settle(m.ping)
@@ -536,15 +630,21 @@ func mergeModel(t *testing.T, seed uint64, held, breaks, told *atomic.Int64) {
 	defer j.x.mu.Unlock()
 
 	// Check what has been given out.
-	last, gapped := int64(-1), false
-	given := map[int64]bool{}
+	lasts, gaps := map[string]int64{}, map[string]bool{}
+	given, firsts := map[Order]bool{}, map[string]int64{}
 	for _, o := range j.got {
+		last, ok := lasts[o.Lane]
+		if !ok {
+			last = -1
+			firsts[o.Lane] = o.Last
+		}
+		gapped := gaps[o.Lane]
 		if o.Prev < 0 { // a gap
 			told.Add(1)
 			if -1-o.Prev != last {
 				t.Fatalf("seed %d: a gap after %d, not after %d", seed, -1-o.Prev, last)
 			}
-			gapped = true
+			gaps[o.Lane] = true
 			continue
 		}
 		follows := o.First <= last+1
@@ -558,21 +658,19 @@ func mergeModel(t *testing.T, seed uint64, held, breaks, told *atomic.Int64) {
 		case follows == gapped:
 			t.Fatalf("seed %d: %+v after %d, with a gap: %v", seed, o, last, gapped)
 		}
-		last, gapped = o.Last, false
-		given[o.Last] = true
+		lasts[o.Lane], gaps[o.Lane] = o.Last, false
+		given[o] = true
 	}
-	first := id + 1
-	if len(j.got) > 0 {
-		first = j.got[0].Last
-	} else if len(came) > 0 {
-		t.Fatalf("seed %d: nothing has been given out", seed)
-	}
-	for n := range came {
-		if n >= first && !given[n] {
-			t.Fatalf("seed %d: %d has come and has not been given out", seed, n)
+	for o := range came {
+		if first, ok := firsts[o.Lane]; !ok {
+			t.Fatalf("seed %d: nothing of %q has been given out", seed, o.Lane)
+		} else if o.Last >= first && !given[o] {
+			t.Fatalf("seed %d: %+v has come and has not been given out", seed, o)
 		}
 	}
-	if len(j.x.held) > 0 {
-		t.Fatalf("seed %d: %d events are still held", seed, len(j.x.held))
+	for _, name := range names {
+		if n := j.x.laneOf(Order{Lane: name}); len(n.held) > 0 || n.tops != nil {
+			t.Fatalf("seed %d: %d events are still held", seed, len(n.held))
+		}
 	}
 }

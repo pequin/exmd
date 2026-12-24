@@ -65,6 +65,9 @@ import (
 type Kind[E any] struct {
 	Suffix string // "@trade": the name of a stream is its symbol in lower case and this
 
+	// Name makes the name of a stream in another way. nil: as Suffix tells.
+	Name func(symbol string) string
+
 	// Read reads an event. e is the last one that was read, and all of it must
 	// be set anew; its slices may be used again.
 	Read func(r *wire.Reader, symbol string, e *E)
@@ -95,8 +98,10 @@ type Kind[E any] struct {
 // Last. Prev is the Last of the event before it if the exchange tells that, else
 // 0; then First follows the Last before it.
 //
-// Lane is for streams that are several in one, of kind Newest and without a
-// Key: events of different lanes are not newer or older than each other.
+// Lane is for streams that are several in one, of a kind without a Key: every
+// lane has numbers of its own, and its events are not newer or older than those
+// of others. A Gap is that of a lane and has its name for a Symbol. What was
+// before the first event of a lane, nobody knows.
 //
 // Void: the event has a number and nothing else. It counts, but is not given
 // out.
@@ -288,5 +293,10 @@ func (f *Feed[E]) run() {
 	f.end()
 }
 
-// name is what the exchange calls the stream of a symbol.
-func (k *Kind[E]) name(symbol string) string { return strings.ToLower(symbol) + k.Suffix }
+// StreamOf returns what the exchange calls the stream of a symbol.
+func (k *Kind[E]) StreamOf(symbol string) string {
+	if k.Name != nil {
+		return k.Name(symbol)
+	}
+	return strings.ToLower(symbol) + k.Suffix
+}

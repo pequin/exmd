@@ -125,7 +125,7 @@ func (f *Feed[E]) add(streams []Stream) {
 	for _, n := range streams {
 		x := f.streams[n.Symbol]
 		if x == nil {
-			x = &stream[E]{f: f, symbol: n.Symbol, name: f.kind.name(n.Symbol)}
+			x = &stream[E]{f: f, symbol: n.Symbol, name: f.kind.StreamOf(n.Symbol), lane: lane[E]{symbol: n.Symbol}}
 			x.last.Store(none)
 			f.streams[n.Symbol] = x
 		} else if x.wanted.Load() {

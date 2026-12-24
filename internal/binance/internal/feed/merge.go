@@ -49,22 +49,20 @@ type carrier interface {
 	Behind() time.Duration
 }
 
-// stream is one symbol. It makes one stream of all the copies that come over
-// several connections: the first copy to bring an event wins, the others are
-// dropped by their number. If a copy runs ahead over a hole, its events wait as
-// long as another copy may still bring what is missing.
+// stream is one symbol, or several in one, see Order.Lane. It makes one stream
+// of all the copies that come over several connections: the first copy to bring
+// an event wins, the others are dropped by their number. If a copy runs ahead
+// over a hole, its events wait as long as another copy may still bring what is
+// missing.
 type stream[E any] struct {
 	f            *Feed[E]
 	symbol, name string // "BTCUSDT", "btcusdt@trade"
 
-	mu      sync.Mutex       // held while an event is given out, so that they go one by one
-	last    atomic.Int64     // the number of the last event given out; written under mu
-	at      atomic.Int64     // when that was, by Feed.now
-	held    []held           // those that wait, in order
-	spare   *parser[E]       // for them
-	lanes   map[string]int64 // last, of each lane
-	waking  bool             // a timer runs for them
-	strikes int              // how many times in a row the numbers looked as if they had started anew
+	mu      sync.Mutex // held while an event is given out, so that they go one by one
+	lane[E]            // of the events that name none; of a stream with others, last is that of any
+	lanes   map[string]*lane[E]
+	spare   *parser[E] // for events that have waited
+	waking  bool       // a timer runs for them
 
 	wanted atomic.Bool // it is so between Add and Remove
 	fresh  atomic.Bool // forget the past before the next event
@@ -81,13 +79,27 @@ type stream[E any] struct {
 	load  float64 // bytes a second
 }
 
+// lane is events with numbers that go on. All of it is under stream.mu, but
+// last and at may be read without.
+type lane[E any] struct {
+	symbol  string             // for a Gap
+	last    atomic.Int64       // the number of the last event given out
+	at      atomic.Int64       // when that was, by Feed.now
+	held    []held             // those that wait, in order
+	tops    map[*link[E]]int64 // while some do: the highest number that a copy has brought over a hole
+	strikes int                // how many times in a row the numbers looked as if they had started anew
+}
+
+func (n *lane[E]) forget() {
+	n.last.Store(none)
+	n.held, n.tops, n.strikes = nil, nil, 0
+}
+
 // link is a stream on one connection: one copy.
 type link[E any] struct {
 	stream *stream[E]
 	place  *place[E]
 	pace   carrier
-
-	top int64 // the highest number it has brought over a hole; under stream.mu
 
 	live  bool      // the exchange has confirmed the subscription; under copies
 	since time.Time // when it has; under copies
@@ -128,41 +140,62 @@ func (s *stream[E]) take(by *link[E], o Order, e *E, data []byte) {
 		return
 	}
 	if s.fresh.Swap(false) {
-		s.last.Store(none)
-		s.held, s.lanes = nil, nil
+		s.forget()
+		s.lanes = nil
 	}
-	last := s.before(o)
+	n := s.laneOf(o)
+	last := n.last.Load()
 	switch {
 	case last != none && o.Last < last+s.f.kind.Apart:
-		if !s.anew(by, o, last) {
+		if !s.anew(n, by, o, last) {
 			s.f.repeats.Add(1)
 			return
 		}
-		s.f.log.Warn(journal.Restarted, journal.Stream, s.name, "last", last, "now", o.First)
-		s.held = nil
+		s.f.log.Warn(journal.Restarted, journal.Stream, s.name, "symbol", n.symbol, "last", last, "now", o.First)
+		n.held, n.tops = nil, nil
 		if !s.f.kind.Newest {
-			s.f.gap(market.Gap{Symbol: s.symbol, After: last, Next: o.First})
+			s.f.gap(market.Gap{Symbol: n.symbol, After: last, Next: o.First})
 		}
-		s.give(o, e)
-	case s.f.kind.Newest || s.follows(o):
-		s.give(o, e)
+		s.give(n, o, e)
+	case s.f.kind.Newest || n.follows(o):
+		s.give(n, o, e)
 	default:
-		by.top = max(by.top, o.Last)
-		i, double := slices.BinarySearchFunc(s.held, o, func(h held, o Order) int { return int(h.order.Last - o.Last) })
+		if n.tops == nil {
+			n.tops = map[*link[E]]int64{}
+		}
+		n.tops[by] = max(n.tops[by], o.Last)
+		i, double := slices.BinarySearchFunc(n.held, o, func(h held, o Order) int { return int(h.order.Last - o.Last) })
 		if double {
 			s.f.repeats.Add(1)
 			return
 		}
-		s.held = slices.Insert(s.held, i, held{o, time.Now(), bytes.Clone(data)})
+		n.held = slices.Insert(n.held, i, held{o, time.Now(), bytes.Clone(data)})
 		s.f.waited.Add(1)
 	}
-	s.release()
+	s.release(n)
+}
+
+// laneOf returns the lane of an event.
+func (s *stream[E]) laneOf(o Order) *lane[E] {
+	if o.Lane == "" {
+		return &s.lane
+	}
+	n := s.lanes[o.Lane]
+	if n == nil {
+		if s.lanes == nil {
+			s.lanes = map[string]*lane[E]{}
+		}
+		n = &lane[E]{symbol: o.Lane}
+		n.last.Store(none)
+		s.lanes[o.Lane] = n
+	}
+	return n
 }
 
 // follows reports whether nothing is missing between the last event and this
 // one.
-func (s *stream[E]) follows(o Order) bool {
-	last := s.last.Load()
+func (n *lane[E]) follows(o Order) bool {
+	last := n.last.Load()
 	switch {
 	case last == none:
 		return true
@@ -173,27 +206,13 @@ func (s *stream[E]) follows(o Order) bool {
 	}
 }
 
-// before returns the number of the last event in the lane of this one.
-func (s *stream[E]) before(o Order) int64 {
-	if o.Lane == "" {
-		return s.last.Load()
+func (s *stream[E]) give(n *lane[E], o Order, e *E) {
+	n.last.Store(o.Last)
+	n.at.Store(s.f.now())
+	n.strikes = 0
+	if n != &s.lane {
+		s.last.Store(o.Last)
 	}
-	if n, ok := s.lanes[o.Lane]; ok {
-		return n
-	}
-	return none
-}
-
-func (s *stream[E]) give(o Order, e *E) {
-	if o.Lane != "" {
-		if s.lanes == nil {
-			s.lanes = map[string]int64{}
-		}
-		s.lanes[o.Lane] = o.Last
-	}
-	s.last.Store(o.Last)
-	s.at.Store(s.f.now())
-	s.strikes = 0
 	if o.Void {
 		return
 	}
@@ -202,54 +221,54 @@ func (s *stream[E]) give(o Order, e *E) {
 }
 
 // anew reports whether the exchange has started to count anew.
-func (s *stream[E]) anew(by *link[E], o Order, last int64) bool {
-	if o.Last >= last || s.f.now()-s.at.Load() < int64(idle) || by.pace.Behind() >= time.Second {
-		s.strikes = 0
+func (s *stream[E]) anew(n *lane[E], by *link[E], o Order, last int64) bool {
+	if o.Void || o.Last >= last || s.f.now()-n.at.Load() < int64(idle) || by.pace.Behind() >= time.Second {
+		n.strikes = 0
 		return false
 	}
-	s.strikes++
-	return s.strikes >= proof
+	n.strikes++
+	return n.strikes >= proof
 }
 
-// release gives out those of the held events that have nothing to wait for any
-// more. s.mu is held.
-func (s *stream[E]) release() {
-	for len(s.held) > 0 && !s.f.closed.Load() && s.wanted.Load() {
-		h := s.held[0]
-		last := s.last.Load()
+// release gives out those of the held events of a lane that have nothing to
+// wait for any more. s.mu is held.
+func (s *stream[E]) release(n *lane[E]) {
+	for len(n.held) > 0 && !s.f.closed.Load() && s.wanted.Load() {
+		h := n.held[0]
+		last := n.last.Load()
 		if h.order.Last > last {
-			if !s.follows(h.order) {
-				if s.hope(&h) {
+			if !n.follows(h.order) {
+				if s.hope(n, &h) {
 					s.wake()
 					return
 				}
 				s.f.gaps.Add(1)
-				s.f.log.Warn(journal.Gap, journal.Stream, s.name, "after", last, "next", h.order.First, "waited", time.Since(h.at))
-				s.f.gap(market.Gap{Symbol: s.symbol, After: last, Next: h.order.First})
+				s.f.log.Warn(journal.Gap, journal.Stream, s.name, "symbol", n.symbol, "after", last, "next", h.order.First, "waited", time.Since(h.at))
+				s.f.gap(market.Gap{Symbol: n.symbol, After: last, Next: h.order.First})
 			}
 			if s.spare == nil {
 				s.spare = &parser[E]{}
 			}
 			// It has been read once, so there is no error.
 			_ = s.spare.read(&s.f.kind, s.symbol, h.data)
-			s.give(h.order, &s.spare.e)
+			s.give(n, h.order, &s.spare.e)
 		}
-		s.held = s.held[1:]
+		n.held = n.held[1:]
 	}
-	s.held = nil
+	n.held, n.tops = nil, nil
 }
 
 // hope reports whether a copy may still bring what is missing before h: one
 // that has not passed this place, as that has which brought h, and has not
 // brought all that was sent to it before h came.
-func (s *stream[E]) hope(h *held) bool {
+func (s *stream[E]) hope(n *lane[E], h *held) bool {
 	if time.Since(h.at) >= patience {
 		return false
 	}
 	s.copies.Lock()
 	defer s.copies.Unlock()
 	return slices.ContainsFunc(s.copies.links, func(l *link[E]) bool {
-		return l.top < h.order.First && !l.pace.Settled(h.at)
+		return n.tops[l] < h.order.First && !l.pace.Settled(h.at)
 	})
 }
 
@@ -263,7 +282,10 @@ func (s *stream[E]) wake() {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		s.waking = false
-		s.release()
+		s.release(&s.lane)
+		for _, n := range s.lanes {
+			s.release(n)
+		}
 	})
 }
 
@@ -301,7 +323,7 @@ func (s *stream[E]) tell(again bool) {
 		return
 	}
 	last := s.last.Load()
-	if s.fresh.Load() {
+	if s.fresh.Load() || s.lanes != nil && !s.f.kind.Newest { // the lanes count apart
 		last = none
 	}
 	if again {

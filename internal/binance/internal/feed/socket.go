@@ -294,7 +294,7 @@ func (l *line[E]) subscribe(places []*place[E]) {
 	}
 	table := maps.Clone(*l.table.Load())
 	for i, p := range places {
-		k := &link[E]{stream: p.stream, place: p, pace: l.conn, top: none}
+		k := &link[E]{stream: p.stream, place: p, pace: l.conn}
 		if old := table[p.stream.name]; old != nil {
 			old.stream.detach(old)
 		}
